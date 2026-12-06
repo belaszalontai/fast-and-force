@@ -1,0 +1,4061 @@
+; COMMON CODE AND DATA ENTRY POINTS LOADED BY PLASMOID LOADER (PLASMOID.CAS)
+; DO NOT MODIFY
+;
+	IT_HANDLER		equ	$1A06
+	PAC1			equ	$1A0A
+	PAC2			equ	$1A0F
+	PAC3			equ	$1A14
+	CH1_VOLUME		equ	$1A1E
+	CH2_VOLUME		equ	$1A25
+	CH3_VOLUME		equ	$1A2C
+	GR_MODE			equ	$1A31
+	DURATION_COUNTER	equ	$1A35
+	CH1_VOL_RELEASE		equ	$1A5B
+	CH2_VOL_RELEASE		equ	$1A7A
+	CH3_VOL_RELEASE		equ	$1A99
+
+	ADSR_CH_01		equ	$16
+	ADSR_CH_02		equ	$0
+	ADSR_CH_03		equ	$16
+	ADSR_CH_03_2		equ	$150
+
+	IT_HANDLER_1		equ	$1C8B
+	IT_HANDLER_2		equ	$1C8C
+
+	START_MUSIC_MIXER	equ	$1C8E
+	STOP_MUSIC_MIXER	equ	$1CCB
+
+	e_random		equ	$1DAF
+
+	CRTC_DISABLE		equ	$1DBD
+	CRTC_ENABLE		equ	$1DC6
+	CLS			equ	$1DCF
+
+	RST30DB3		equ	$1DE3
+	RST30DB2		equ	$1DFB
+
+	ZX7_DECOMPRESS		equ	$264C
+
+	LOAD_CREDIT_MUSIC	equ	$27C2
+	TITLE_PIC_ZX7		equ	$28D2
+	MUSIC2_DATA_ZX7		equ	$2D17
+
+	VRAM_POSITION		equ	$1DE1
+	color_and_value_1	equ	$1E9C
+	color_and_value_2	equ	$1EA7
+
+	PLAY_DIGI_SOUND		equ	$275D
+	COPYRIGHT_TEXT		equ	$27F4
+	e_animate_logo		equ	$2794
+	PROGRAM_LOADER		equ	$34DF
+
+	MUSICPOS		equ	$1AB9
+	MUSIC_DATA		equ	$C000
+
+; music envelope operands inside the loader's music interrupt (same addresses
+; the jukebox module uses: release counters and per-note volume reloads)
+	CH1_VOL_RELEASE_CNT	equ	$1A4E
+	CH2_VOL_RELEASE_CNT	equ	$1A6D
+	CH3_VOL_RELEASE_CNT	equ	$1A8C
+	MOD_VOLUME1		equ	$1B22
+	MOD_VOLUME2		equ	$1B85
+	MOD_VOLUME3		equ	$1BE8
+
+; SHARED HI-SCORE SLOTS ($0737-$073F, tail of the unused char table area)
+	HS_1			equ	$073A
+	HS_2			equ	$073D
+	HS_3			equ	$0737
+
+; ===========================================================================
+; PLASMOID 3 (PLASMOID 3D - MENEKÜLÉS A BOLYGÓRÓL) - re-loaded game module
+; ---------------------------------------------------------------------------
+; Based on the ESCAPE3D standalone MVP (3Dengine/escape). Loaded by
+; PLASMOID.CAS to $3700, exactly like PLASMOID 1 and PLASMOID 2.
+; ===========================================================================
+; ---------------------------------------------------------------------------
+; A race-style raycast GAME MODULE for the third Plasmoid3D game space.
+; The player drives a hover vehicle on a plasma planet surface: a
+; BLACK ROAD winds between COLOURFUL low wall blocks (buildings / plasma
+; formations); the road is the only dark band, so it shows the way by itself.
+; There is NO minimap. Sound: the PLASMOID 2 SOUND_IT_HANDLER with the 50 Hz
+; clock tick gives the plasma background noise, the explosion FX and the
+; music/digi playback.
+;
+; RENDERER: the proven race3d low-kerb raycast. Every wall is a LOW KERB
+; whose bottom edge is the ground line of its own distance and whose top
+; edge follows the same perspective:
+;
+;       bot = 108 + h/2, h = 190/dist    (m1_hdiv)
+;       top = 108 + (bot-108) * 0.656    (d/2 + d/8 + d/32)
+;
+; The kerb band carries the colourful plasma texture; above it the road is
+; a black band with THIN dark red motion stripes (25% duty, so they no longer
+; swamp the picture) and a bright yellow base line at the bottom of every wall
+; band. The picture is: dashboard / plasma sky / black road with thin moving
+; stripes / coloured wall bands with yellow base lines.
+;
+; DASHBOARD (rows 0..23, painted once):
+;   * heat shield bar: 16 blocks x 2 bytes x 6 rows (the usual PLASMOID bar)
+;   * 46 second countdown: two 4x6 digits scaled 2x (8x12 px), white
+;   * five GREY sub-second pips under the clock, one per 0.2 s (5 Hz)
+;   * the bar blinks red/yellow under 10 seconds
+; TIME_ENABLE = 1: the real 46 second countdown runs (5 Hz timer ticks).
+; When it reaches 0 the GAME OVER sequence starts (explosion effect, the
+; 3-gameover picture, game-over digi + outro music). Reaching the ship runs
+; the REWARD sequence (1-rewardTVC + congratulations digi + credit music).
+; Both end in the 3-game highscore screen. Set TIME_ENABLE = 0 to freeze the
+; clock at 50 for free exploration.
+;
+; SKY: three bands between rows 24 and 107 (dark red / red / yellow, 2 row
+; dithered transitions), painted once. On top of them 8 dots per band (24
+; total) show the TURN as parallax: the yellow band scrolls the most, the red
+; less, the dark red the least (heading angle >> 3 / 4 / 5). The dots are
+; scattered RANDOMLY across the band at every start (minimum 4 byte columns
+; apart) and are either 2 x 2 px blocks or single 1 px stars, white or grey.
+; Driving straight or reversing does not move them; a turn moves them the opposite
+; way, as the world rotates in the view. Cost is one byte pair per dot; when
+; the heading is unchanged the routine returns after 3 compares.
+;
+; GOAL: the escape ship stands at the LEFT end of the top road band (wall
+;   cells x = 1, rows 1..2), so the last straight runs west towards it. It is a
+;   6th wall texture slot: a white rocket with a cyan canopy and a yellow/red
+;   engine on dark blue, so it reads as a ship from far away. Reaching the
+;   last free cell in front of it (cell x <= 2 in rows 1..2) locks the arrival
+;   in: the countdown stops and the screen border blinks GREEN. The cell
+;   values are unchanged (map byte = slot + 1).
+;
+; RENDER PACING (same 4 phase lattice as race3d, one step per 20 ms frame):
+;   * geometry: 10 of the 30 lattice columns per frame (3 frame cycle)
+;   * paint: one row phase per frame, all 30 columns, 4 phases = full image
+;
+; Controls: UP/DOWN = throttle/brake, LEFT/RIGHT = steer, ESC = highscore
+; (then the description screen; ESC there returns to the loader menu).
+;
+; Memory (paging $90 = U0, U1, VID, U3):
+;   code+vars $3700-$50EB, assets $5100-$6FC7
+;   $5100 32 x 16 escape map (2 pages, byte = wall texture slot + 1)
+;   $5300 sincos 512, $5500 vstep 512, $5700 recip 1024, $5B00 sq 1024
+;   $5F00 hdiv 768, $6300 6 texture slots x 2 variants (12 pages)
+;   $6F00 per row ground distance, 16 bit, 1/256 cell (100 x 2)
+;   $6FC8 FINALE code (312 B gap before the congratulations digi)
+;   $7100 congratulations digi zx7, $7A00 outro music zx7 (U1 blobs)
+;   $797F FINALE decision code (CHECK_FINALE, gap before the outro music)
+;   $7D00 geombuf 32 x 8, $7E40 map row base table; stack top $8000
+;   $8000-$BFFF U2 zx7 blobs: warning3, gameover picture, gameover digi,
+;               reward picture (paged in with $B0 only when needed)
+;   $C000-$FFFF U3: digi/music decompression target (MUSIC_DATA)
+;   FINALE: FINALE.CAS is loaded at run time to $8000 (U2, paging $70)
+;           with the system CAS calls - see the FINALE section below.
+; ===========================================================================
+; KÉSZ 2026-11-01/1 - LOOK-PRESERVING SPEEDUP (verified byte-identical:
+;   work/bench_p3.py renders idle / drive / turn, VRAM diff = 0 bytes):
+;   * PAINT pass 2: no per-cell edge line test any more, the loop is
+;     peeled - every cell paints the texture byte, the LAST row of the
+;     column gets the yellow base line (PD_LAST / PD_LT / PD_LW).
+;   * CALC_VIEW: the projection block (dx, dy, plane, ray0, steps) depends
+;     only on the heading, so it is skipped while the angle is unchanged
+;     (m_angc cache, entry point CV_POS). Driving straight is the common
+;     case, so the whole block is saved then.
+;   Frame cost (20 ms tick = 62.5k T, 25 fps limit = 125k T):
+;     idle 108.2k -> 103.8k, drive 110.1k -> 105.7k, turn 120.8k -> 117.8k
+;   Code end moved $4FEB -> $50CB (next asset starts at $5100), payload
+;   size UNCHANGED (34253 B), so the loader constant needs no update.
+; NEXT (needs a visual decision - the freed ~7k T is in the turning case):
+;   a second texel column per kerb cell costs only +478 T/frame, but it
+;   changed just 27-35 screen bytes, so a real detail upgrade has to come
+;   from another direction (road dither, kerb top highlight, sky bands).
+; ===========================================================================
+; KÉSZ 2026-11-03 - FINALE after the escape:
+;   * REWARD screen: SPACE / ESC / FIRE calls CHECK_FINALE. The finale runs
+;     only when PLASMOID 1 and PLASMOID 2 were played (HS_1 / HS_2 non-zero)
+;     and the total score reaches FINALE_MIN_TOTAL = 2000000 (the escape
+;     awards 500000, so HS_1 + HS_2 >= 1500000). Otherwise the old highscore
+;     path runs. The escape result is stored into HS_3 before the check, so
+;     the shared score stays consistent.
+;   * CHECK_FINALE lives in the U1 gap at $797F-$79FF (between the
+;     congratulations digi and the outro music), so U0 is not grown.
+;   * FINALE: loads FINALE.CAS (win picture zx7 + bonus music zx7) to U2
+;     $8000 with the system CAS calls, expands the picture to the VID,
+;     expands the tune to MUSIC_DATA and plays it with the jukebox BONUS
+;     envelope (BONUS_* knobs, loop point $F5EB).
+;   * Exit (ESC / SPACE / FIRE): jump to the plasm3 HIGHSCORE screen, so the
+;     total score is visible (SPACE -> description screen -> ESC -> menu).
+;     MOD_VOLUME1/2/3 are restored first so the credit music is not affected.
+;   * The finale code sits in the 312 B U1 gap at $6FC8-$70FF, so the
+;     module payload size is UNCHANGED (34253 B, loader constant OK).
+;   * FINALE.CAS is built by toolchain/build.py from plasm3_finale.dt80asm
+;     and is placed into the DSK next to the five CAS modules.
+; ===========================================================================
+
+	VID_BASE	equ	$8000
+	MAP_PAGE	equ	$51
+	SHIP_CELL	equ	6			; map byte of the ship wall (slot 5 + 1)
+	SIN_BASE	equ	$5300
+	VSTEP_BASE	equ	$5500
+	M1_RECIP	equ	$5700
+	M1_SQ		equ	$5B00
+	HDIV_P0		equ	$5F
+	HDIV_P2		equ	$61
+	TEX_P0		equ	$63
+	DISTLO		equ	$6F00
+	GEOMBUF		equ	$7D00
+	ROWTAB		equ	$7E40
+	; --- screen window -----------------------------------------------------
+	HORIZON		equ	108
+	ROW_HI		equ	207
+	COLS		equ	30
+	COL0		equ	2			; barrier columns 2,4,..,60 (2 bytes = 4 px wide)
+	; --- row phases: every phase paints every BST-th row of the 3D window,
+	;     so four phases (80 ms) refresh all rows and the row boundaries
+	;     stay horizontal
+	BST		equ	4			; row step (wall bands and road)
+	; --- car ---------------------------------------------------------------
+	ZOOM_INIT	equ	1024
+	V_MAX		equ	120			; forward top speed
+	V_REV		equ	64			; reverse top speed (magnitude)
+	V_REV_NEG	equ	$C0			; -64 in two's complement
+	TURN_MAX	equ	20
+	; --- dashboard (rows 0..23) --------------------------------------------
+	DASH_LINE_ROW	equ	23			; bright separator line row
+	DASH_TOP_ROWS	equ	3			; dark red top frame rows
+	HEAT_ROW	equ	6
+	HEAT_COL	equ	8
+	HEAT_ROWS	equ	6
+	HEAT_BLOCKS	equ	16
+	HEAT_POS	equ	$8188			; VID_BASE + 6*64 + 8 (written out:
+						;   no operator precedence in dt80asm)
+	TIME_ROW	equ	5
+	TIME_COL	equ	50
+	TIME_GAP	equ	6			; bytes between the two digits (4 px gap)
+	TIME_POS	equ	$8172			; VID_BASE + 5*64 + 50
+	TICK_ROW	equ	18
+	TICK_COL	equ	50
+	TICK_PIPS	equ	5
+	TICK_ROWS	equ	3
+	TICKS_POS	equ	$84B2			; VID_BASE + 18*64 + 50
+	; --- 46 second countdown -----------------------------------------------
+	; TIME_ENABLE = 1: real 46 second countdown (the IT is 50 Hz; TIME_TICK
+	;   divides it by 10 to get the 5 Hz / 0.2 s timer ticks). The clock also
+	;   stops when the ship is reached, so the remaining time is the result.
+	; TIME_ENABLE = 0: free exploration - the countdown stays at 46 and the
+	;   heat bar stays full, so the whole world can be driven through.
+	TIME_ENABLE	equ	1
+	TIME_TICKS	equ	230			; 46 s in 0.2 s ticks (5 ticks/second)
+	TIME_SECONDS	equ	46
+	ARRIVE_DELAY	equ	50			; frames of green blink before the reward
+	; --- loader / end sequence -------------------------------------------
+	PAGE_VID	equ	$90			; U0, U1, VID, U3
+	PAGE_U2		equ	$B0			; U0, U1, U2, U3
+	PAGE_U2_LOAD	equ	$70			; U0, U1, U2, SYS (CAS calls)
+	STACK_TOP	equ	$8000
+	WARNING3_DIGI_LEN	equ	14714		; decoded 3-8khz_warning3.bin.zx7
+	GO_DIGI_LEN	equ	2780			; 1-8kHz_gameover
+	CONG_DIGI_LEN	equ	5831			; 1-8kHz_congratulationscaptain
+	GO3_PIC_LEN	equ	4489			; compressed 3-gameoverTVC_16c
+	CONG_PIC_LEN	equ	4815			; compressed 1-rewardTVC
+	; --- FINALE (win picture + bonus music, loaded from FINALE.CAS) --------
+	;   The two blobs do not fit into this module (the 64K window is full),
+	;   so plasm3 loads FINALE.CAS at run time into U2 with the system CAS
+	;   calls. FINALE.CAS payload order: win picture zx7, bonus music zx7.
+	;   If either asset is regenerated, update BOTH sizes here AND in
+	;   plasm3_finale.dt80asm!
+	WIN_PIC_LEN	equ	7936			; 5-win.bmp.bin.zx7 (15360 B G16)
+	MUSIC_BONUS_LEN	equ	3435			; 4-iced_aliens.sid.bin.zx7
+	FINALE_LEN	equ	WIN_PIC_LEN+MUSIC_BONUS_LEN
+	; --- FINALE bonus music envelope - the jukebox BONUS track knobs ------
+	;   (jukebox.dt80asm BONUS_VOL_* / BONUS_REL_*; keep them in sync)
+	BONUS_VOL_CH1	equ	$14
+	BONUS_VOL_CH2	equ	$10
+	BONUS_VOL_CH3	equ	$0C
+	BONUS_REL_CH1	equ	$50
+	BONUS_REL_CH2	equ	$00
+	BONUS_REL_CH3	equ	$50
+	FIN_LOOP_HI	equ	$F5			; bonus tune loop point $F5EB (= end)
+	FIN_LOOP_LO	equ	$EB
+	; --- FINALE decision --------------------------------------------------
+	;   Total score limit and the arrival result of this game. The highscore
+	;   shows (arrival + HS_1 + HS_2), so the check only has to look at
+	;   HS_1 + HS_2 >= FINALE_MIN_TOTAL - FINALE_ARRIVE_SCORE.
+	FINALE_MIN_TOTAL	equ	2000000		; total score needed for the FINALE
+	FINALE_ARRIVE_SCORE	equ	500000		; escape result (see highscore)
+	FINALE_NEED_LO	equ	(FINALE_MIN_TOTAL-FINALE_ARRIVE_SCORE)&$FFFF
+	FINALE_NEED_HI	equ	(FINALE_MIN_TOTAL-FINALE_ARRIVE_SCORE)>>16
+	; --- colours (both pixels the same IGRB colour) ------------------------
+	; G16 byte for IGRB c = I*$C0 + G*$30 + R*$0C + B*$03
+	GROUND_BYTE	equ	$00			; BLACK road, both pixels
+	GROUND_ALT	equ	$0C			; THIN dark red motion stripe (25% duty);
+						;   the yellow wall base line marks the road
+	SKY_DK		equ	$0C			; dark red sky band (IGRB 2)
+	SKY_MD		equ	$CC			; red sky band (IGRB 10)
+	SKY_LT		equ	$FC			; yellow sky band (IGRB 14)
+	DITH_DM		equ	$4C			; dark red / red dither row
+	DITH_MY		equ	$DC			; red / yellow dither row
+	DASH_TOP_C	equ	$0C			; dark red dashboard frame
+	DASH_LINE_C	equ	$CC			; bright red separator line
+	TICK_COL_C	equ	$3F			; sub-second pips under the clock: grey
+	HEAT_COL_C	equ	$CC			; heat bar: bright red
+	HEAT_COL_E	equ	$FC			; heat bar: bright yellow (blink)
+	EDGE_LINE_C	equ	$FC			; bright yellow line at the wall base
+						;   (it marks the edge of the black road)
+
+				org	$3700			; the loader loads the payload here
+				genbinary			; THERE IS NO BASIC HEADER - re-loaded code + data
+
+				jp	MAIN
+
+; ===========================================================================
+; MAIN - the loader environment is saved, then the title/description screen
+;   runs (like PLASMOID 1/2). ESC returns to the loader menu, SPACE/FIRE
+;   starts the game.
+; ===========================================================================
+MAIN:
+				di
+				ld	(LOADER_SP),sp		; save the loader's stack
+				ld	a,($0038)		;   and its IT vector, so the
+				ld	(IT_ORIG),a		;   ESC exit gets the same
+				ld	hl,($0039)		;   environment as the first load
+				ld	(IT_ORIG+1),hl
+				ld	sp,STACK_TOP		; own stack (the game is entered
+							;   with a JP, never returned into)
+				ld	a,1			; 4 color mode: title picture
+				out	($06),a
+				ld	(GR_MODE+1),a
+				xor	a
+				out	($60),a
+				out	($61),a
+				out	($62),a
+				out	($63),a
+				call	LOAD_CREDIT_MUSIC
+				ld	a,PAGE_VID
+				out	($02),a			; U0, U1, VID, U3
+				ld	hl,TITLE_PIC_ZX7
+				ld	de,$8000
+				call	ZX7_DECOMPRESS
+				call	COPYRIGHT_TEXT
+				call	CRTC_ENABLE
+				call	START_MUSIC_MIXER	; credit music
+				halt
+
+; --- description screen (also the restart point after a game) ------------
+full_restart:
+				xor	a			; black
+				out	($60),a
+				ld	a,$55			; white
+				out	($61),a
+				ld	a,$45			; magenta
+				out	($62),a
+				ld	a,$54			; yellow
+				out	($63),a
+				ld	a,$00
+				ld	(color_and_value_1),a
+				ld	(color_and_value_1+1),a
+				ld	(color_and_value_1+2),a
+				ld	(color_and_value_1+3),a
+				ld	(color_and_value_2),a
+				ld	(color_and_value_2+1),a
+				ld	(color_and_value_2+2),a
+				ld	(color_and_value_2+3),a
+				ld	bc,$0107
+				call	RST30DB3
+				ld	de,itxt0
+				call	RST30DB2
+				ld	bc,$0108
+				call	RST30DB3
+				ld	de,itxt1
+				call	RST30DB2
+				ld	bc,$0109
+				call	RST30DB3
+				ld	de,itxt2
+				call	RST30DB2
+				ld	bc,$010A
+				call	RST30DB3
+				ld	de,itxt3
+				call	RST30DB2
+				ld	bc,$010B
+				call	RST30DB3
+				ld	de,itxt4
+				call	RST30DB2
+				ld	bc,$010C
+				call	RST30DB3
+				ld	de,itxt5
+				call	RST30DB2
+				ld	bc,$010D
+				call	RST30DB3
+				ld	de,itxt6
+				call	RST30DB2
+				ld	bc,$010E
+				call	RST30DB3
+				ld	de,itxt7
+				call	RST30DB2
+				ld	bc,$010F
+				call	RST30DB3
+				ld	de,itxt8
+				call	RST30DB2
+				ld	bc,$0110
+				call	RST30DB3
+				ld	de,itxt9
+				call	RST30DB2
+				ld	bc,$0111
+				call	RST30DB3
+				ld	de,itxt10
+				call	RST30DB2
+				ld	bc,$0112
+				call	RST30DB3
+				ld	de,itxt11
+				call	RST30DB2
+
+wt2:
+				halt
+				call	e_animate_logo
+				ld	a,(MUSICPOS+2)		; restart the music at its end
+				cp	$E5
+				jp	nz,credit_chk_key
+				ld	a,(MUSICPOS+1)
+				cp	$A0
+				jp	c,credit_chk_key
+				ld	hl,MUSIC_DATA-1
+				ld	(MUSICPOS+1),hl
+
+credit_chk_key:
+				ld	a,7			; ESC?
+				out	($03),a
+				in	a,($58)
+				bit	3,a
+				jp	nz,checkspaceandfire
+				call	STOP_MUSIC_MIXER
+				ld	a,(IT_ORIG)		; restore the loader IT vector
+				ld	($0038),a
+				ld	hl,(IT_ORIG+1)
+				ld	($0039),hl
+				ld	sp,(LOADER_SP)		; and the loader stack
+				jp	PROGRAM_LOADER
+
+checkspaceandfire:
+				bit	5,a			; SPACE?
+				jp	z,wt2_over
+				ld	a,8			; FIRE?
+				out	($03),a
+				in	a,($58)
+				bit	3,a
+				jp	nz,wt2
+
+wt2_over:
+				call	STOP_MUSIC_MIXER
+				di
+				call	CLS
+				; --- start warning digi (3-8khz_warning3): expanded to
+				;     MUSIC_DATA ($C000) from the U2 blob, then played ---
+				ld	a,PAGE_U2
+				out	($02),a
+				ld	hl,zx_warn3
+				ld	de,MUSIC_DATA
+				call	ZX7_DECOMPRESS
+				ld	hl,MUSIC_DATA
+				ld	de,WARNING3_DIGI_LEN
+				ld	c,2			; graphics 16
+				call	PLAY_DIGI_SOUND
+				; --- game start ---
+				ld	a,PAGE_VID
+				out	($02),a
+				ld	a,2			; 16 color mode
+				out	($06),a
+				ld	(GR_MODE+1),a
+				xor	a
+				out	($00),a			; black border
+				call	INIT_SOUND_IT		; plasm2 sound IT (50 Hz tick)
+				xor	a
+				ld	(m_frame),a
+				ld	(m_trav),a
+				ld	(m_blk),a
+				ld	(HS_3),a		; fresh result slot
+				ld	(HS_3+1),a
+				ld	(HS_3+2),a
+				call	CLEAR_VRAM
+				call	INIT_CAR
+				call	INIT_TIME
+				call	DRAW_DASH
+				call	DRAW_SKY
+				call	SKY_INIT		; random dot scatter
+				call	BASE_GROUND
+				ld	a,(m_heat_blocks)
+				call	DRAW_HEAT
+				ld	a,(m_sec)
+				call	DRAW_TIME
+				ld	a,TICK_PIPS
+				call	DRAW_TICKS
+				ld	a,$FF			; force the first sky draw
+				ld	(m_skyoff),a
+				ld	(m_skyoff+1),a
+				ld	(m_skyoff+2),a
+				call	READ_KEYS
+				; --- prime the wall geometry of all three column sets ---
+				xor	a
+				ld	(m_frame),a
+				ld	b,3
+MST_SET:
+				push	bc
+				call	CALC_VIEW
+				call	GEOM_SET
+				ld	a,(m_frame)
+				inc	a
+				ld	(m_frame),a
+				pop	bc
+				djnz	MST_SET
+				xor	a
+				ld	(m_frame),a
+				; --- the countdown starts when the picture is ready ---
+				ld	a,(m_ticks)
+				ld	(m_tseen),a
+
+; ===========================================================================
+; MAIN_LOOP - one 20 ms frame: input, timer, car/render, exit
+; ===========================================================================
+MAIN_LOOP:
+				; --- the plasm2 IT is a 3-phase raster handler: wait for the
+				;     frame-start (IRQ1) phase, one per 20 ms frame ---
+				ld	a,(m_vsync)
+				or	a
+				jp	nz,ML_FRAME
+				halt
+				jp	MAIN_LOOP
+ML_FRAME:
+				xor	a
+				ld	(m_vsync),a
+				call	READ_KEYS
+				ld	a,(m_tup)
+				or	a
+				jp	nz,game_over		; time up: explosion sequence
+				ld	a,(m_arr)
+				or	a
+				jp	nz,ML_ARR
+				; --- the 46 s countdown runs from the first playable frame ---
+				call	TICK_TIME
+				call	DRIVE
+				call	CHECK_ARRIVE
+				jp	ML_RND
+ML_ARR:
+				call	CHECK_ARRIVE		; arrived: blink then reward
+ML_RND:
+				call	RENDER
+				call	SKY_SPRITES
+				call	CHECK_ESC
+				jp	MAIN_LOOP
+
+; ===========================================================================
+; SOUND EFFECTS - IT HANDLER (from PLASMOID 2, plus the 50 Hz clock tick).
+;   Only AF is saved (the border acknowledge needs the interrupted A).
+;   HL is never left modified: the tick uses A, and the two HL users
+;   (NO_SFX, IRQ2) restore it with their own push/pop pair. BC, DE, IX and
+;   IY are not touched at all.
+; ===========================================================================
+	COLOR_POS		db	0			; 0-IRQ1, 1-IRQ2, 2-IRQ3
+	SOUND_FX_TYPE		db	0			; 0 - SPACE SHIP BASE SOUND
+	ENEMY_FX_TYPE		db	248			; 248 - no enemy shot sound
+	EXPLOSION_FX_TYPE	db	15			; 15 - no sound, 60 - downcounter
+	MOVE_FX_TYPE		db	15			; 15 - no glide
+	MOVE_FX_BASE		equ	45
+
+	SOUND_IT_HANDLER	push	af
+				ld	a,(COLOR_POS)
+				cp	1
+				jp	z,IRQ2
+				cp	2
+				jp	z,IRQ3
+	IRQ1:			inc	a			; alter COLOR POS
+				ld	(COLOR_POS),a
+				; --- frame-start phase: one 20 ms tick and the frame flag ---
+				ld	a,(m_ticks)
+				inc	a
+				ld	(m_ticks),a		; 50 Hz frame tick for the clock
+				ld	a,1
+				ld	(m_vsync),a
+				ld	a,14			; R14 =
+				out	($70),a
+				ld	a,1			; 1. karaktersor
+				out	($71),a
+				ld	a,14			; R14 = 0
+				out	($70),a
+				ld	a,0
+				out	($71),a
+
+	ALTERNATOR:		ld	a,1
+				xor	1
+				ld	(ALTERNATOR+1),a
+				jp	nz,CHK_ENEMY_SND
+
+	CHK_SND:		ld	a,(SOUND_FX_TYPE)	; check the type of sound effect
+				or	a
+				jp	z,DOUBLE_CHECK
+				dec	a
+				ld	(SOUND_FX_TYPE),a
+				out	($04),a
+				or	16			; sound is enabled + pitch high bit
+				and	$DF			; sound IT is disabled
+				out	($05),a
+				ld	a,32 + 2		; graphics 16, sound volume 8
+				out	($06),a
+
+				pop	af
+				out	(7),A
+				ei
+				ret
+
+	CHK_ENEMY_SND:		ld	a,(ENEMY_FX_TYPE)
+				cp	248
+				jp	z,CHK_SND
+				dec	a
+				ld	(ENEMY_FX_TYPE),a
+				out	($04),a
+				or	16
+				and	$DF
+				out	($05),a
+				ld	a,32 + 2
+				out	($06),a
+
+				pop	af
+				out	(7),A
+				ei
+				ret
+
+	DOUBLE_CHECK:		ld	a,(ENEMY_FX_TYPE)
+				cp	248
+				jp	z,NO_SFX
+				dec	a
+				ld	(ENEMY_FX_TYPE),a
+				out	($04),a
+				or	16
+				and	$DF
+				out	($05),a
+				ld	a,32 + 2
+				out	($06),a
+
+				pop	af
+				out	(7),A
+				ei
+				ret
+
+; SPACE SHIP BASE SOUND
+	NO_SFX:			push	hl
+	soundCnt1:		ld	hl,$8000		; keep hl in $8000-$BFFF
+				inc	hl
+				res	6,h
+				ld	(soundCnt1+1),hl
+				ld	a,16 + 1		; sound is enabled + pitch high bit
+				out	($05),a
+				ld	a,(hl)
+				out	($04),a
+				ld	a,4 + 2			; graphics 16 + sound volume 1
+				out	($06),a
+				pop	hl
+				pop	af
+				out	(7),A
+				ei
+				ret
+
+;--------------------------------------
+; camera view
+;--------------------------------------
+	IRQ2:			inc	a			; alter COLOR POS
+				ld	(COLOR_POS),a
+				ld	a,14			; R14 = 9
+				out	($70),a
+				ld	a,9
+				out	($71),a
+
+				ld	a,(MOVE_FX_TYPE)
+				cp	15
+				jp	z,CHK_EXPL_SND
+				dec	a
+				ld	(MOVE_FX_TYPE),a
+
+				push	hl
+				ld	l,a
+				ld	a,MOVE_FX_BASE
+				sub	l
+				add	a,a
+				add	a,a
+				add	a,a
+				cpl
+				out	($04),a
+				ld	a,16 + 14
+				out	($05),a
+				ld	a,32 + 2
+				out	($06),a
+				pop	hl
+
+	CHK_EXPL_SND:		ld	a,(EXPLOSION_FX_TYPE)
+				cp	15
+				jp	z,IRQ2_END
+				dec	a
+				ld	(EXPLOSION_FX_TYPE),a
+
+				and	60
+				or	2
+				out	($06),a
+
+				ld	a,r
+				out	($04),a
+				or	16
+				and	$17
+				out	($05),a
+
+				pop	af
+				out	(7),A
+				ei
+				ret
+
+	IRQ2_END:		xor	a			; border is BLACK again
+				out	(0),a
+				pop	af
+				out	(7),A
+				ei
+				ret
+
+;--------------------------------------
+; helmet bottom
+;--------------------------------------
+	IRQ3:
+				xor	a			; alter COLOR POS
+				ld	(COLOR_POS),a
+				ld	a,14			; R14 = 14
+				out	($70),a
+				ld	a,14
+				out	($71),a
+
+				ld	a,2			; graphics 16, sound volume 0
+				out	($06),a
+
+				pop	af
+	NOIRQ:			out	(7),A
+				ei
+				ret
+
+;---------------------------------------------------------------------------------------------
+; INIT SOUND IT
+;---------------------------------------------------------------------------------------------
+	INIT_SOUND_IT		di
+				ld	A,0C3h			; @038h -> JP Address_of_IT_HANDLER
+				ld	(0038h),A
+				ld	HL,SOUND_IT_HANDLER
+				ld	(0039H),HL
+				ei				; enable interrupt
+				ret
+;---------------------------------------------------------------------------------------------
+; INIT DO NOTHING IT
+;---------------------------------------------------------------------------------------------
+	INIT_NO_IRQ		di
+				ld	A,0C3h			; @038h -> JP Address_of_IT_HANDLER
+				ld	(0038h),A
+				ld	HL,NOIRQ
+				ld	(0039H),HL
+				ei				; enable interrupt
+				ret
+
+; ===========================================================================
+; CLEAR_VRAM - black the band under the 3D view (rows 208..239). Rows 0..207
+;   are covered by the dashboard/sky and the road, so no full page clear is
+;   needed.
+; ===========================================================================
+CLEAR_VRAM:
+				ld	hl,VID_BASE+13312	; row 208
+				ld	de,VID_BASE+13313
+				ld	bc,2047
+				ld	(hl),0
+				ldir
+				ret
+
+; ===========================================================================
+; FILL_ROW - fill one 64 byte video row with the pattern in BC (B = C =
+;   colour byte). On entry HL = the row start, on exit HL = the next row.
+;   The row is filled with 32 unrolled PUSHes: SP is pointed just past the
+;   row and every push writes two identical bytes, walking down through it.
+;   An interrupt in the middle only scribbles bytes that the following
+;   pushes overwrite, and the handler restores SP, so the sequence is safe.
+; ===========================================================================
+FILL_ROW:
+				ld	(FR_SP),sp
+				ld	a,l
+				add	a,64
+				ld	l,a
+				jp	nc,FR_SP2
+				inc	h
+FR_SP2:
+				ld	sp,hl			; SP = the end of the row
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				push	bc
+				ld	sp,(FR_SP)		; HL = the next row
+				ret
+
+; ===========================================================================
+; BASE_GROUND - static road base: rows 108..207 filled with the BLACK road
+;   colour. The four row phases then paint the coloured wall bands (with the
+;   yellow base line) on top of it.
+; ===========================================================================
+BASE_GROUND:
+				ld	hl,VID_BASE+6912	; row 108
+				ld	bc,GROUND_BYTE*256+GROUND_BYTE
+				ld	a,ROW_HI-HORIZON+1
+				ld	(m_srow),a
+BG_R:
+				push	af
+				call	FILL_ROW
+				pop	af
+				dec	a
+				ld	(m_srow),a
+				jp	nz,BG_R
+				ret
+
+; ===========================================================================
+; INIT_CAR - starting pose: cell (2, 13) on the bottom road, heading +x,
+;   plus the map row base table. Position unit is 1/1024 cell, so
+;   2.5 cells = $0A00 and 13.5 cells = $3600.
+; ===========================================================================
+INIT_CAR:
+				ld	hl,$0A00
+				ld	(m_posx),hl
+				ld	hl,$3600
+				ld	(m_posy),hl
+				ld	hl,0
+				ld	(m_ang),hl
+				ld	hl,ZOOM_INIT
+				ld	(m_zoom),hl
+				xor	a
+				ld	(m_vf),a
+				ld	(m_vo),a
+				ld	(m_vtgt),a
+				; --- map row base table: ROWTAB[y] = page<<8 | (y&7)*32 ---
+				ld	hl,ROWTAB
+				ld	de,MAP_PAGE*256
+				ld	b,16
+IC_ROW:
+				ld	(hl),e
+				inc	hl
+				ld	(hl),d
+				inc	hl
+				ld	a,e
+				add	a,32
+				ld	e,a
+				jp	nc,IC_R2
+				inc	d
+IC_R2:
+				djnz	IC_ROW
+				ret
+
+; ===========================================================================
+; READ_KEYS - row 8 = UP/DOWN/LEFT/RIGHT, row 7 = ESC (active low)
+; ===========================================================================
+READ_KEYS:
+				ld	a,8
+				out	($03),a
+				in	a,($58)
+				ld	(m_r8),a
+				ld	a,7
+				out	($03),a
+				in	a,($58)
+				ld	(m_r7),a
+				ret
+
+; ===========================================================================
+; CHECK_ESC - in game ESC: same as PLASMOID 1/2 (mute + black screen,
+;   straight to the highscore; no result points)
+; ===========================================================================
+CHECK_ESC:
+				ld	a,(m_r7)
+				bit	3,a
+				ret	nz
+				di
+				xor	a			; mute
+				out	($04),a
+				out	($05),a
+				out	($00),a			; black border
+				out	($60),a
+				out	($61),a
+				out	($62),a
+				out	($63),a
+				jp	highscore
+
+; ===========================================================================
+; CHECK_ARRIVE - the escape ship stands at the LEFT end of the top road
+;   band (wall cells x = 1, rows 1..2, ship texture). The ship is a normal
+;   wall block, so it is visible from far away; when the car reaches the last
+;   stretch in front of it (cell x <= 2 in rows 1..2) the arrival is locked
+;   in: the countdown stops and the border blinks GREEN.
+; ===========================================================================
+CHECK_ARRIVE:
+				ld	a,(m_arr)
+				or	a
+				jp	z,CA_CHECK
+				; --- arrived: blink the border, then the reward screen ---
+				ld	a,(m_arrt)
+				or	a
+				jp	z,reward
+				dec	a
+				ld	(m_arrt),a
+CA_BLINK:
+				ld	a,(m_frame)
+				and	$10
+				ld	a,$00
+				jp	z,CA_OUT
+				ld	a,$A0			; green border: arrived
+CA_OUT:
+				out	($00),a
+				ret
+CA_CHECK:
+				ld	a,(m_posy+1)
+				rrca
+				rrca
+				and	$3F
+				cp	3
+				ret	nc			; not in the top road band
+				ld	a,(m_posx+1)
+				rrca
+				rrca
+				and	$3F
+				cp	3
+				ret	nc			; not at the ship yet (ship at x = 1)
+				ld	a,1
+				ld	(m_arr),a
+				ld	a,ARRIVE_DELAY
+				ld	(m_arrt),a
+				jp	CA_BLINK
+
+; ===========================================================================
+; INIT_TIME - 46 second countdown: 230 ticks of 0.2 s (5 ticks/second)
+; ===========================================================================
+INIT_TIME:
+				ld	hl,TIME_TICKS
+				ld	(m_time),hl
+				ld	a,TIME_SECONDS
+				ld	(m_sec),a
+				xor	a
+				ld	(m_tdiv),a
+				ld	(m_t50),a
+				ld	(m_heat_div),a
+				ld	(m_ticks),a
+				ld	(m_tseen),a
+				ld	(m_vsync),a
+				ld	(m_firewait),a
+				ld	(m_tup),a
+				ld	(m_arr),a			; a new run starts away from the ship
+				ld	(m_arrt),a
+				ld	a,HEAT_BLOCKS-1
+				ld	(m_heat_blocks),a
+				ld	a,HEAT_COL_C
+				ld	(m_heat_col),a
+				ld	a,1
+				ld	(m_sec_chg),a
+				ld	(m_heat_chg),a
+				ret
+
+; ===========================================================================
+; TICK_TIME - consume the 50 Hz ticks counted by the interrupt handler.
+;   The main loop may run slower than 50 Hz; every missed tick is processed
+;   here, so the countdown keeps real time.
+; ===========================================================================
+TICK_TIME:
+				ld	a,(m_tup)
+				or	a
+				jp	z,TK_GO
+				; time up: drop the new ticks
+				ld	a,(m_ticks)
+				ld	(m_tseen),a
+				ret
+TK_GO:
+				ld	a,(m_ticks)
+				ld	b,a
+				ld	a,(m_tseen)
+				cp	b
+				ret	z
+TT_LP:
+				inc	a
+				ld	(m_tseen),a
+				push	bc
+				call	TIME_TICK
+				pop	bc
+				ld	a,(m_tseen)
+				cp	b
+				jp	nz,TT_LP
+				call	TIME_DRAW
+				ret
+
+; ===========================================================================
+; TIME_TICK - one 50 Hz interrupt tick. The timer itself runs at 5 Hz: m_t50
+;   divides the 50 Hz IT by 10, and only every 10th tick advances the 0.2 s
+;   timer (m_time, the pips, the seconds and the heat bar).
+; ===========================================================================
+TIME_TICK:
+				; --- once the time is up, further ticks are ignored ---
+				ld	a,(m_tup)
+				or	a
+				ret	nz
+				; --- 50 Hz -> 5 Hz divider ---
+				ld	a,(m_t50)
+				inc	a
+				cp	10
+				jp	c,TT_D50
+				xor	a
+TT_D50:
+				ld	(m_t50),a
+				or	a
+				ret	nz
+				; --- one 0.2 s timer tick ---
+				ld	hl,(m_time)
+				dec	hl
+				ld	(m_time),hl
+				ld	a,h
+				or	l
+				jp	z,TMT_UP
+				; --- sub-second divider: 5 ticks per second ---
+				ld	a,(m_tdiv)
+				inc	a
+				cp	5
+				jp	c,TMT_DIV
+				xor	a
+TMT_DIV:
+				ld	(m_tdiv),a
+				or	a
+				jp	nz,TMT_HEAT
+				ld	a,(m_sec)
+				or	a
+				jp	z,TMT_HEAT
+				dec	a
+				ld	(m_sec),a
+				ld	a,1
+				ld	(m_sec_chg),a
+TMT_HEAT:
+				; --- heat bar divider: 20 ticks = 4 s per block ---
+				ld	a,(m_heat_div)
+				inc	a
+				cp	20
+				jp	c,TMT_HDIV
+				xor	a
+TMT_HDIV:
+				ld	(m_heat_div),a
+				or	a
+				ret	nz
+				ld	a,(m_heat_blocks)
+				or	a
+				ret	z
+				dec	a
+				ld	(m_heat_blocks),a
+				ld	a,1
+				ld	(m_heat_chg),a
+				ret
+TMT_UP:
+				xor	a
+				ld	(m_sec),a
+				ld	(m_tdiv),a
+				ld	(m_heat_blocks),a
+				ld	(m_heat_div),a
+				ld	a,1
+				ld	(m_tup),a
+				ld	(m_sec_chg),a
+				ld	(m_heat_chg),a
+				ld	(m_firewait),a
+				ret
+
+; ===========================================================================
+; TIME_DRAW - repaint only what changed: the seconds digits, the five
+;   sub-second pips, the heat bar (and its low-time blink).
+; ===========================================================================
+TIME_DRAW:
+				ld	a,(m_sec_chg)
+				or	a
+				jp	z,TD_PIPS
+				xor	a
+				ld	(m_sec_chg),a
+				ld	a,(m_sec)
+				call	DRAW_TIME
+TD_PIPS:
+				ld	a,(m_tup)
+				or	a
+				jp	nz,TD_PIP0
+				ld	a,TICK_PIPS
+				ld	b,a
+				ld	a,(m_tdiv)
+				ld	c,a
+				ld	a,b
+				sub	c
+				jp	TD_PIPD
+TD_PIP0:
+				xor	a
+TD_PIPD:
+				call	DRAW_TICKS
+				ld	a,(m_heat_chg)
+				or	a
+				jp	z,TD_BLINK
+				xor	a
+				ld	(m_heat_chg),a
+				ld	a,(m_heat_blocks)
+				call	DRAW_HEAT
+				jp	TD_DONE
+TD_BLINK:
+				ld	a,(m_tup)
+				or	a
+				jp	nz,TD_DONE
+				ld	a,(m_sec)
+				cp	10
+				jp	nc,TD_DONE
+				ld	a,(m_frame)
+				and	$10
+				ld	b,HEAT_COL_C
+				jp	z,TD_BC
+				ld	b,HEAT_COL_E
+TD_BC:
+				ld	a,(m_heat_col)
+				cp	b
+				jp	z,TD_DONE
+				ld	a,b
+				ld	(m_heat_col),a
+				ld	a,(m_heat_blocks)
+				call	DRAW_HEAT
+TD_DONE:
+				ret
+
+; ===========================================================================
+; (the old standalone TIME_UP restart routine is removed: time up now runs
+;  the GAME OVER sequence, arrival runs the REWARD sequence)
+; ===========================================================================
+
+; ===========================================================================
+; DRIVE - car physics: throttle, steering, displacement, collision with
+;   slide and crash speed loss, distance scroll
+; ===========================================================================
+DRIVE:
+				; --- speed target: UP = forward, DOWN = reverse, no key = 0.
+				;     There is NO automatic cruise: the car only moves forward
+				;     while UP is held; releasing it coasts to a stop. ---
+				ld	a,(m_r8)
+				bit	1,a
+				jp	nz,DRV_NUP
+				ld	a,V_MAX
+				jp	DRV_RMP
+DRV_NUP:
+				bit	2,a
+				jp	nz,DRV_NOKEY
+				ld	a,V_REV_NEG
+				jp	DRV_RMP
+DRV_NOKEY:
+				xor	a
+DRV_RMP:
+				ld	(m_vtgt),a
+				call	RAMP_SPEED
+				; --- steering ---
+				ld	a,(m_r8)
+				ld	b,0
+				bit	6,a
+				jp	nz,DRV_NOL
+				bit	5,a
+				jp	z,DRV_TRN
+				ld	b,$FF
+				jp	DRV_TRN
+DRV_NOL:
+				bit	5,a
+				jp	nz,DRV_TRN
+				ld	b,1
+DRV_TRN:
+				ld	hl,m_vo
+				ld	c,TURN_MAX
+				ld	d,2
+				call	RAMP
+				; --- angle commits on even frames (2 frame turn lock) ---
+				ld	a,(m_frame)
+				and	1
+				jp	nz,DRV_MOVE
+				ld	a,(m_vo)
+				or	a
+				jp	z,DRV_MOVE
+				ld	hl,(m_ang)
+				ld	e,a
+				ld	d,0
+				jp	p,DRV_AADD
+				ld	d,$FF
+DRV_AADD:
+				add	hl,de
+				ld	a,h
+				and	$07
+				ld	h,a
+				ld	(m_ang),hl
+DRV_MOVE:
+				; --- displacement = dir * speed >> 8 (1/1024 cell) ---
+				ld	hl,(m_dx)
+				ld	a,(m_vf)
+				call	SMUL
+				ld	(m_mvx),hl
+				ld	hl,(m_dy)
+				ld	a,(m_vf)
+				call	SMUL
+				ld	(m_mvy),hl
+				xor	a
+				ld	(m_blk),a
+				; --- x move ---
+				ld	a,(m_mvx+1)
+				ld	hl,m_mvx
+				or	(hl)
+				jp	z,DRV_Y
+				ld	hl,(m_posx)
+				ld	de,(m_mvx)
+				add	hl,de
+				ld	(m_npos),hl
+				ld	a,h
+				rrca
+				rrca
+				and	$3F
+				cp	32
+				jp	nc,DRV_XB
+				ld	c,a
+				ld	a,(m_posy+1)
+				rrca
+				rrca
+				and	$3F
+				cp	16
+				jp	nc,DRV_XB
+				call	MAPCELL
+				or	a
+				jp	nz,DRV_XB
+				ld	hl,(m_npos)
+				ld	(m_posx),hl
+				jp	DRV_Y
+DRV_XB:
+				ld	a,1
+				ld	(m_blk),a
+DRV_Y:
+				; --- y move ---
+				ld	a,(m_mvy+1)
+				ld	hl,m_mvy
+				or	(hl)
+				jp	z,DRV_END
+				ld	hl,(m_posy)
+				ld	de,(m_mvy)
+				add	hl,de
+				ld	(m_npos),hl
+				; MAPCELL wants A = cell y and C = cell x. The target
+				; y cell is still in H, so take the x cell first.
+				ld	a,(m_posx+1)
+				rrca
+				rrca
+				and	$3F
+				cp	32
+				jp	nc,DRV_YB
+				ld	c,a
+				ld	a,h
+				rrca
+				rrca
+				and	$3F
+				cp	16
+				jp	nc,DRV_YB
+				call	MAPCELL
+				or	a
+				jp	nz,DRV_YB
+				ld	hl,(m_npos)
+				ld	(m_posy),hl
+				jp	DRV_END
+DRV_YB:
+				ld	a,1
+				ld	(m_blk),a
+DRV_END:
+				; --- crash costs speed, otherwise the distance advances ---
+				ld	a,(m_blk)
+				or	a
+				jp	z,DRV_TRAV
+				ld	a,(m_vf)
+				or	a
+				jp	z,DRV_RET
+				srl	a
+				srl	a
+				srl	a
+				srl	a			; vf/16
+				ld	b,a
+				ld	a,(m_vf)
+				sub	b
+				jp	p,DRV_PEN
+				xor	a
+DRV_PEN:
+				ld	(m_vf),a
+				jp	DRV_RET
+DRV_TRAV:
+				ld	a,(m_vf)
+				rrca
+				rrca
+				and	$3F
+				ld	c,a
+				ld	a,(m_trav)
+				add	a,c
+				ld	(m_trav),a
+DRV_RET:
+				ret
+
+; ===========================================================================
+; RAMP_SPEED - ramp the SIGNED m_vf towards the SIGNED m_vtgt.
+;   Increase by 3, decrease by 5 per frame. The target may be V_MAX
+;   (forward), 0 (coast to stop) or V_REV_NEG (reverse). Negative values
+;   compare correctly as unsigned bytes; a sign change is handled
+;   explicitly (crossing zero must not clamp early).
+; ===========================================================================
+RAMP_SPEED:
+				ld	a,(m_vf)
+				ld	b,a			; B = current
+				ld	a,(m_vtgt)
+				ld	c,a			; C = target
+				cp	b
+				ret	z
+				; --- increase or decrease (signed) ---
+				bit	7,b
+				jp	nz,RS_CNEG
+				; current >= 0
+				bit	7,c
+				jp	nz,RS_DEC		; target < 0
+				cp	b
+				jp	c,RS_DEC		; target < current
+				jp	RS_INC
+RS_CNEG:
+				; current < 0
+				bit	7,c
+				jp	z,RS_INC		; target >= 0
+				cp	b
+				jp	c,RS_DEC		; target more negative
+				jp	RS_INC
+RS_INC:
+				bit	7,b
+				jp	nz,RS_INC_NEG
+				; current >= 0
+				ld	a,b
+				add	a,3
+				cp	c
+				jp	c,RS_STORE		; result < target
+				jp	RS_CLAMP
+RS_INC_NEG:
+				bit	7,c
+				jp	z,RS_INC_CROSS
+				; both negative
+				ld	a,b
+				add	a,3
+				cp	c
+				jp	c,RS_STORE		; result < target (raw order)
+				jp	RS_CLAMP
+RS_INC_CROSS:
+				; current < 0, target >= 0: add; clamp later when >= 0
+				ld	a,b
+				add	a,3
+				jp	RS_STORE
+RS_DEC:
+				bit	7,c
+				jp	nz,RS_DEC_NEG
+				; target >= 0 (current > target >= 0)
+				ld	a,b
+				sub	5
+				jp	c,RS_CLAMP		; below 0 -> clamp
+				cp	c
+				jp	nc,RS_STORE		; result >= target
+				jp	RS_CLAMP
+RS_DEC_NEG:
+				bit	7,b
+				jp	z,RS_DEC_CROSS
+				; both negative
+				ld	a,b
+				sub	5
+				cp	c
+				jp	nc,RS_STORE		; result >= target
+				jp	RS_CLAMP
+RS_DEC_CROSS:
+				; current >= 0, target < 0: subtract through zero
+				ld	a,b
+				sub	5
+				jp	RS_STORE
+RS_CLAMP:
+				ld	a,c
+RS_STORE:
+				ld	(m_vf),a
+				ret
+
+; ===========================================================================
+; RAMP - B = target (-1/0/+1), HL = velocity variable, C = limit, D = step
+;   (m2d ramp, used for the steering velocity)
+; ===========================================================================
+RAMP:
+				ld	a,b
+				or	a
+				jp	z,RAMP_Z
+				jp	m,RAMP_N
+				ld	a,(hl)
+				cp	c
+				ret	z
+				add	a,d
+				cp	c
+				jp	c,RAMP_PST
+				ld	a,c
+RAMP_PST:
+				ld	(hl),a
+				ret
+RAMP_N:
+				ld	a,c
+				neg
+				ld	e,a
+				ld	a,(hl)
+				cp	e
+				ret	z
+				cp	$80
+				jp	c,RAMP_NDEC
+				sub	e
+				cp	d
+				jp	c,RAMP_NCL
+				ld	a,(hl)
+RAMP_NDEC:
+				sub	d
+				ld	(hl),a
+				ret
+RAMP_NCL:
+				ld	a,e
+				ld	(hl),a
+				ret
+RAMP_Z:
+				ld	a,(hl)
+				or	a
+				ret	z
+				jp	m,RAMP_ZI
+				sub	4
+				jp	p,RAMP_ZP
+				xor	a
+RAMP_ZP:
+				ld	(hl),a
+				ret
+RAMP_ZI:
+				add	a,4
+				jp	m,RAMP_ZI2
+				xor	a
+RAMP_ZI2:
+				ld	(hl),a
+				ret
+
+; ===========================================================================
+; MAPCELL - in: A = cell y, C = cell x -> out: A = map byte (0 = road)
+;   clobbers B, D, E, H, L
+; ===========================================================================
+MAPCELL:
+				ld	l,a
+				ld	h,0
+				add	hl,hl
+				ld	de,ROWTAB
+				add	hl,de
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				ld	l,c
+				ld	h,0
+				add	hl,de
+				ld	a,(hl)
+				ret
+
+; ===========================================================================
+; FILL_BAND - fill A full width rows with the byte pattern in BC.
+;   in: HL = first row address, A = row count (>= 1), BC = pattern.
+;   FILL_ROW preserves BC and leaves HL at the next row.
+; ===========================================================================
+FILL_BAND:
+				ld	(m_srow),a
+FB_ROW:
+				push	af
+				call	FILL_ROW
+				pop	af
+				dec	a
+				ld	(m_srow),a
+				jp	nz,FB_ROW
+				ret
+
+; ===========================================================================
+; DRAW_DASH - the dashboard panel: rows 0..2 dark red, rows 3..22 black,
+;   row 23 a bright red separator line. Painted once at startup.
+; ===========================================================================
+DRAW_DASH:
+				ld	hl,VID_BASE
+				ld	bc,DASH_TOP_C*256+DASH_TOP_C
+				ld	a,DASH_TOP_ROWS
+				call	FILL_BAND
+				ld	hl,VID_BASE+192		; row 3
+				ld	bc,$0000
+				ld	a,DASH_LINE_ROW-DASH_TOP_ROWS
+				call	FILL_BAND
+				ld	hl,VID_BASE+1472	; row 23
+				ld	bc,DASH_LINE_C*256+DASH_LINE_C
+				ld	a,1
+				call	FILL_BAND
+				ret
+
+; ===========================================================================
+; DRAW_SKY - static plasma sky: three bands between rows 24 and 107,
+;   dark red / red / yellow, with 2 row dithered transitions. Painted once.
+;   The dashboard occupies rows 0..23; the horizon is row 108.
+; ===========================================================================
+DRAW_SKY:
+				ld	hl,VID_BASE+1536	; row 24
+				ld	bc,SKY_DK*256+SKY_DK
+				ld	a,26
+				call	FILL_BAND
+				ld	hl,VID_BASE+3200	; row 50
+				ld	bc,DITH_DM*256+DITH_DM
+				ld	a,2
+				call	FILL_BAND
+				ld	hl,VID_BASE+3328	; row 52
+				ld	bc,SKY_MD*256+SKY_MD
+				ld	a,26
+				call	FILL_BAND
+				ld	hl,VID_BASE+4992	; row 78
+				ld	bc,DITH_MY*256+DITH_MY
+				ld	a,2
+				call	FILL_BAND
+				ld	hl,VID_BASE+5120	; row 80
+				ld	bc,SKY_LT*256+SKY_LT
+				ld	a,28
+				call	FILL_BAND
+				ret
+
+; ===========================================================================
+; DRAW_HEAT - repaint the whole heat shield bar.
+;   in: A = number of lit blocks (0..16). Each block is 2 bytes (4 px) wide
+;   and 6 rows tall; the lit colour is m_heat_col (red, or yellow when the
+;   low-time blink is on), the empty blocks are black.
+; ===========================================================================
+DRAW_HEAT:
+				ld	c,a
+				ld	hl,HEAT_POS
+				ld	d,HEAT_ROWS
+DH_ROW:
+				ld	e,HEAT_BLOCKS
+				ld	b,0
+DH_BLK:
+				ld	a,b
+				cp	c
+				ld	a,0
+				jp	nc,DH_W
+				ld	a,(m_heat_col)
+DH_W:
+				ld	(hl),a
+				inc	hl
+				ld	(hl),a
+				inc	hl
+				inc	b
+				dec	e
+				jp	nz,DH_BLK
+				ld	a,l
+				add	a,32
+				ld	l,a
+				jp	nc,DH_NC
+				inc	h
+DH_NC:
+				dec	d
+				jp	nz,DH_ROW
+				ret
+
+; ===========================================================================
+; DRAW_TIME - draw the two-digit countdown (00..60) with 2x scaled digits.
+;   in: A = seconds. The digits are white on black, 8 x 12 px each.
+; ===========================================================================
+DRAW_TIME:
+				ld	b,a
+				ld	c,0
+DT_TENS:
+				ld	a,b
+				cp	10
+				jp	c,DT_TDONE
+				sub	10
+				ld	b,a
+				inc	c
+				jp	DT_TENS
+DT_TDONE:
+				push	bc
+				ld	a,c
+				ld	hl,TIME_POS
+				call	DRAW_DIGIT2
+				pop	bc
+				ld	a,b
+				ld	hl,TIME_POS+TIME_GAP
+				call	DRAW_DIGIT2
+				ret
+
+; ===========================================================================
+; DRAW_DIGIT2 - one 4x6 digit scaled 2x (8 x 12 px) at the byte-aligned
+;   screen position in HL. in: A = digit 0..9, table = mon_digits.
+;   Every SOURCE PIXEL becomes a 2 px block: the 4 pixels of a row give
+;   4 G16 bytes (8 px). The font is white (I=1) on black: p1 is bit 7 of
+;   the source byte, p2 is bit 6. Every source row is written twice.
+; ===========================================================================
+DRAW_DIGIT2:
+				push	hl
+				ld	l,a
+				ld	h,0
+				add	hl,hl			; *2
+				ld	d,h
+				ld	e,l
+				add	hl,hl			; *4
+				add	hl,hl			; *8
+				add	hl,de			; *10
+				add	hl,de			; *12
+				ld	de,mon_digits
+				add	hl,de
+				ex	de,hl			; DE = digit bitmap
+				pop	hl			; HL = screen top-left
+				ld	b,6			; 6 source rows
+DD2_ROW:
+				ld	a,(de)
+				inc	de
+				ld	(m_dgt1),a
+				ld	a,(de)
+				inc	de
+				ld	(m_dgt2),a
+				; --- expand the 4 source pixels to 4 G16 bytes ---
+				ld	a,(m_dgt1)
+				and	$80
+				ld	a,$00
+				jp	z,DD2_E1
+				ld	a,$FF
+DD2_E1:
+				ld	(m_dgt1e),a
+				ld	a,(m_dgt1)
+				and	$40
+				ld	a,$00
+				jp	z,DD2_E2
+				ld	a,$FF
+DD2_E2:
+				ld	(m_dgt2e),a
+				ld	a,(m_dgt2)
+				and	$80
+				ld	a,$00
+				jp	z,DD2_E3
+				ld	a,$FF
+DD2_E3:
+				ld	(m_dgt3e),a
+				ld	a,(m_dgt2)
+				and	$40
+				ld	a,$00
+				jp	z,DD2_E4
+				ld	a,$FF
+DD2_E4:
+				ld	(m_dgt4e),a
+				; --- first screen row: 4 bytes = 8 px ---
+				ld	a,(m_dgt1e)
+				ld	(hl),a
+				inc	hl
+				ld	a,(m_dgt2e)
+				ld	(hl),a
+				inc	hl
+				ld	a,(m_dgt3e)
+				ld	(hl),a
+				inc	hl
+				ld	a,(m_dgt4e)
+				ld	(hl),a
+				; --- next screen row (HL is on the last written byte,
+				;     so the row start is 61 bytes further) ---
+				ld	a,l
+				add	a,61
+				ld	l,a
+				jp	nc,DD2_N1
+				inc	h
+DD2_N1:
+				ld	a,(m_dgt1e)
+				ld	(hl),a
+				inc	hl
+				ld	a,(m_dgt2e)
+				ld	(hl),a
+				inc	hl
+				ld	a,(m_dgt3e)
+				ld	(hl),a
+				inc	hl
+				ld	a,(m_dgt4e)
+				ld	(hl),a
+				; --- two screen rows down (same 61 byte offset) ---
+				ld	a,l
+				add	a,61
+				ld	l,a
+				jp	nc,DD2_N2
+				inc	h
+DD2_N2:
+				djnz	DD2_ROW
+				ret
+
+; ===========================================================================
+; DRAW_TICKS - the five sub-second pips under the clock.
+;   in: A = lit pips (0..5). Each pip is 2 bytes wide, 3 rows tall.
+; ===========================================================================
+DRAW_TICKS:
+				ld	c,a
+				ld	hl,TICKS_POS
+				ld	d,TICK_ROWS
+DTK_ROW:
+				ld	e,TICK_PIPS
+				ld	b,0
+DTK_PIP:
+				ld	a,b
+				cp	c
+				ld	a,0
+				jp	nc,DTK_W
+				ld	a,TICK_COL_C		; grey pips under the clock
+DTK_W:
+				ld	(hl),a
+				inc	hl
+				ld	(hl),a
+				inc	hl
+				inc	b
+				dec	e
+				jp	nz,DTK_PIP
+				ld	a,l
+				add	a,54
+				ld	l,a
+				jp	nc,DTK_NC
+				inc	h
+DTK_NC:
+				dec	d
+				jp	nz,DTK_ROW
+				ret
+
+; --- 4x6 pixel digits 0-9, G16 white on black; the two pixels of a byte
+;     INTERLEAVE their IGRB bits ($AA = white+black, $55 = black+white,
+;     $FF = white+white, $00 = black+black) ---
+mon_digits:
+				db	$55,$AA,$AA,$55,$AA,$55,$AA,$55,$AA,$55,$55,$AA
+				db	$00,$AA,$55,$AA,$00,$AA,$00,$AA,$00,$AA,$00,$AA
+				db	$55,$AA,$AA,$55,$00,$55,$00,$AA,$55,$00,$FF,$FF
+				db	$55,$AA,$AA,$55,$00,$FF,$00,$55,$AA,$55,$55,$AA
+				db	$AA,$55,$AA,$55,$AA,$55,$FF,$FF,$00,$55,$00,$55
+				db	$FF,$FF,$AA,$00,$FF,$AA,$00,$55,$AA,$55,$55,$AA
+				db	$55,$AA,$AA,$00,$FF,$AA,$AA,$55,$AA,$55,$55,$AA
+				db	$FF,$FF,$00,$55,$00,$AA,$00,$AA,$55,$00,$55,$00
+				db	$55,$AA,$AA,$55,$55,$AA,$AA,$55,$AA,$55,$55,$AA
+				db	$55,$AA,$AA,$55,$AA,$55,$55,$FF,$00,$55,$00,$55
+
+; ===========================================================================
+; SKY_SPRITES - low cost parallax dots in the three plasma bands.
+;   The horizontal position follows the HEADING ANGLE (only a turn moves
+;   them; driving straight or reversing does not). The three bands move with
+;   different steps: the yellow bottom band the most (angle >> 3), the red
+;   middle band less (>> 4), the dark red top band the least (>> 5). The
+;   sprites are 8 dots per band (24 total), each either a 2 x 2 px block
+;   (draw byte $FF white or $3F grey) or a single 1 px star (1 row; the byte
+;   pixel plus the band colour in the other pixel, so nothing turns black).
+;   The sky behind them is a solid band colour, so the erase is one byte
+;   pair. The dots move OPPOSITE the turn (the world rotates in the view).
+;   SKY_INIT scatters the dots randomly (horizontally AND vertically, inside
+;   the solid part of their band) at every start, so the star field differs
+;   on every run.
+; ===========================================================================
+
+; ---------------------------------------------------------------------------
+; RND8 - 8 bit LFSR (x^8 + x^4 + x^3 + x^2 + 1), returns A = next byte.
+;   The seed must be non zero; the period is 255, so it never becomes 0.
+; ---------------------------------------------------------------------------
+RND8:
+				ld	a,(m_skyseed)
+				add	a,a
+				jp	nc,RND8_N
+				xor	$1D
+RND8_N:
+				ld	(m_skyseed),a
+				ret
+
+; ---------------------------------------------------------------------------
+; SKY_INIT - scatter the 24 dots: a random byte column inside the band (at
+;   least 4 columns from the other dots of the same band, checked with the
+;   wrap around too) and a random shape ($FF 2 x 2 px, or a 1 px star that
+;   keeps the band colour in the other pixel). The LFSR state advances with
+;   every call, so calling it again produces a different field (the boot
+;   seed $A5 lives in the variables block).
+; ---------------------------------------------------------------------------
+SKY_INIT:
+				ld	hl,ss_dots
+				push	hl
+				pop	ix
+				ld	b,24
+				ld	a,$FF
+				ld	(m_skband),a		; force a band change on the first dot
+				xor	a
+				ld	(m_skcnt),a
+SI_NEXT:
+				ld	a,(ix+0)		; band 0..2
+				ld	hl,m_skband
+				cp	(hl)
+				jp	z,SI_PLACE
+				ld	(hl),a			; a new band starts here
+				xor	a
+				ld	(m_skcnt),a
+SI_PLACE:
+				ld	a,32
+				ld	(m_skat),a		; attempts before forcing a spot
+SI_RETRY:
+				call	RND8
+				and	$3F
+				ld	(m_skc),a
+				; --- keep 4 columns from the dots already placed ---
+				ld	hl,m_skb
+				ld	a,(m_skcnt)
+				or	a
+				jp	z,SI_OK
+				ld	c,a
+SI_CHK:
+				ld	a,(m_skc)
+				sub	(hl)
+				jp	p,SI_ABS
+				neg
+SI_ABS:
+				cp	4
+				jp	c,SI_REJ
+				cp	61
+				jp	nc,SI_REJ
+				inc	hl
+				dec	c
+				jp	nz,SI_CHK
+SI_OK:
+				; --- accept the candidate ---
+				ld	a,(m_skc)
+				ld	(ix+1),a
+				ld	hl,m_skb
+				ld	a,(m_skcnt)
+				ld	e,a
+				ld	d,0
+				add	hl,de
+				ld	a,(m_skc)
+				ld	(hl),a
+				ld	a,(m_skcnt)
+				inc	a
+				ld	(m_skcnt),a
+				; --- random shape: 0/1 = 2 x 2 px, 2 = 1 px left, 3 = 1 px right.
+				;     A single pixel dot keeps the band colour in the other
+				;     pixel of the byte, so the composite byte is built here. ---
+				call	RND8
+				ld	c,a
+				ld	a,c
+				and	4
+				ld	a,$FF
+				jp	z,SI_CC
+				ld	a,$3F
+SI_CC:
+				ld	(m_skc),a
+				ld	a,c
+				and	3
+				cp	2
+				jp	c,SI_SH2
+				ld	a,(ix+0)		; band 0..2
+				add	a,a
+				ld	e,a
+				ld	d,0
+				ld	hl,ss_bands
+				add	hl,de
+				inc	hl
+				ld	a,(hl)			; band colour byte
+				ld	d,a
+				ld	a,c
+				cp	2
+				jp	nz,SI_SHR
+				ld	a,d
+				and	$55
+				ld	e,a
+				ld	a,(m_skc)
+				and	$AA
+				or	e
+				jp	SI_SHS
+SI_SHR:
+				ld	a,d
+				and	$AA
+				ld	e,a
+				ld	a,(m_skc)
+				and	$55
+				or	e
+				jp	SI_SHS
+SI_SH2:
+				ld	a,(m_skc)		; 2 x 2 px block, white or grey
+SI_SHS:
+				ld	(ix+2),a
+				; --- random y inside the solid part of the band: the band top
+				;     comes from ss_bands, the span from ss_yspan (a 2 row dot
+				;     must leave the row below inside the band) ---
+				cp	$FF
+				jp	z,SI_Y0
+				cp	$3F
+				jp	nz,SI_Y1
+SI_Y0:
+				xor	a
+				jp	SI_YH
+SI_Y1:
+				ld	a,1			; 1 = single row dot
+SI_YH:
+				ld	c,a
+				ld	a,(ix+0)		; band 0..2
+				add	a,a
+				add	a,c			; band * 2 + height
+				ld	e,a
+				ld	d,0
+				ld	hl,ss_yspan
+				add	hl,de
+				ld	c,(hl)			; span of this band / size
+				ld	a,(ix+0)
+				add	a,a
+				ld	e,a
+				ld	d,0
+				ld	hl,ss_bands
+				add	hl,de
+				ld	a,(hl)			; band top
+				ld	d,a
+				call	RND8
+				and	$1F
+				cp	c
+				jp	c,SI_YOK
+				sub	c			; fold 25..31 -> 0..6
+SI_YOK:
+				add	a,d
+				ld	(ix+3),a
+				; --- next dot ---
+				ld	de,4
+				add	ix,de
+				dec	b
+				jp	nz,SI_NEXT
+				ret
+SI_REJ:
+				ld	a,(m_skat)
+				dec	a
+				ld	(m_skat),a
+				jp	nz,SI_RETRY
+				jp	SI_OK
+
+SKY_SPRITES:
+				; --- new offsets: -(angle >> shift) & $3F ---
+				ld	hl,(m_ang)
+				ld	a,5
+				call	SHR_HL
+				ld	a,l
+				neg
+				and	$3F
+				ld	(m_skynew),a		; dark red band (slowest)
+				ld	hl,(m_ang)
+				ld	a,4
+				call	SHR_HL
+				ld	a,l
+				neg
+				and	$3F
+				ld	(m_skynew+1),a		; red band
+				ld	hl,(m_ang)
+				ld	a,3
+				call	SHR_HL
+				ld	a,l
+				neg
+				and	$3F
+				ld	(m_skynew+2),a		; yellow band (fastest)
+				; --- unchanged? ---
+				ld	a,(m_skynew)
+				ld	b,a
+				ld	a,(m_skyoff)
+				cp	b
+				jp	nz,SS_CH
+				ld	a,(m_skynew+1)
+				ld	b,a
+				ld	a,(m_skyoff+1)
+				cp	b
+				jp	nz,SS_CH
+				ld	a,(m_skynew+2)
+				ld	b,a
+				ld	a,(m_skyoff+2)
+				cp	b
+				ret	z
+SS_CH:
+				; --- erase the dots at the old offsets ---
+				xor	a
+				ld	(m_ssm),a
+				ld	hl,m_skyoff
+				ld	(m_sso),hl
+				call	SS_PASS
+				; --- draw them at the new offsets ---
+				ld	a,1
+				ld	(m_ssm),a
+				ld	hl,m_skynew
+				ld	(m_sso),hl
+				call	SS_PASS
+				; --- remember the drawn offsets ---
+				ld	a,(m_skynew)
+				ld	(m_skyoff),a
+				ld	a,(m_skynew+1)
+				ld	(m_skyoff+1),a
+				ld	a,(m_skynew+2)
+				ld	(m_skyoff+2),a
+				ret
+
+; ---------------------------------------------------------------------------
+; SS_PASS - erase (m_ssm = 0) or draw (m_ssm = 1) all 24 dots.
+;   m_sso points to the old or new offset array.
+; ---------------------------------------------------------------------------
+SS_PASS:
+				ld	hl,ss_dots		; dt80asm quirk: no ld ix,label
+				push	hl
+				pop	ix
+				ld	b,24
+SSP_L:
+				ld	a,(ix+3)		; the dot's own y
+				ld	(m_ssy),a
+				ld	a,(m_ssm)
+				or	a
+				jp	nz,SSP_DRAW
+				ld	a,(ix+0)		; band 0..2
+				ld	l,a
+				ld	h,0
+				add	hl,hl			; band * 2
+				ld	de,ss_bands
+				add	hl,de
+				inc	hl
+				ld	a,(hl)			; erase = band colour
+				jp	SSP_COL
+SSP_DRAW:
+				ld	a,(ix+2)		; draw = the dot's own byte
+SSP_COL:
+				ld	(m_ssc),a
+				; --- x = (base + offset) & $3F ---
+				ld	a,(ix+0)
+				ld	e,a
+				ld	d,0
+				ld	hl,(m_sso)
+				add	hl,de
+				ld	a,(hl)
+				add	a,(ix+1)
+				and	$3F
+				ld	(m_ssx),a
+				; --- screen address = VID_BASE + y * 64 + x ---
+				ld	a,(m_ssy)
+				ld	l,a
+				ld	h,0
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				ld	de,VID_BASE
+				add	hl,de
+				ld	a,(m_ssx)
+				ld	e,a
+				ld	d,0
+				add	hl,de
+				ld	a,(m_ssc)
+				ld	(hl),a			; first row (erase and draw)
+				ld	a,(ix+2)		; the dot's own shape decides
+				cp	$FF
+				jp	z,SSP_2
+				cp	$3F
+				jp	nz,SSP_NEXT		; single pixel dot: one row only
+	SSP_2:
+				ld	de,64
+				add	hl,de
+				ld	a,(m_ssc)
+				ld	(hl),a			; 2 x 2 px dot: second row
+SSP_NEXT:
+				inc	ix
+				inc	ix
+				inc	ix
+				inc	ix
+				djnz	SSP_L
+				ret
+
+; --- sky dot tables --------------------------------------------------------
+;     band entry: top y (solid part), erase (band) colour
+ss_bands:
+				db	24,SKY_DK		; dark red band, slowest
+				db	52,SKY_MD		; red band
+				db	80,SKY_LT		; yellow band, fastest
+;     vertical span per band: 2 row dot, 1 row dot
+;     (24..49 / 52..77 / 80..107 are the solid band rows, the dither rows
+;     50-51 and 78-79 are left out)
+ss_yspan:
+				db	25,26
+				db	25,26
+				db	27,28
+;     dot entries: band, base x (byte column 0..63), draw byte, y
+;     SKY_INIT overwrites base, draw and y at every start; the values below
+;     are only a sane fallback (used by the preview renderer).
+;     draw byte: $FF = white 2 x 2 px, $3F = grey 2 x 2 px; a 1 px dot
+;     keeps the band colour in the other pixel ($AE/$5D white left/right, dark red)
+ss_dots:
+				db	0,6,$FF,31,0,22,$AE,44,0,38,$5D,26,0,54,$FF,39
+				db	0,14,$FF,34,0,30,$AE,47,0,46,$5D,29,0,60,$FF,42
+				db	1,14,$FF,61,1,30,$EE,74,1,46,$DD,56,1,62,$FF,69
+				db	1,2,$FF,64,1,18,$EE,77,1,34,$DD,59,1,50,$FF,72
+				db	2,2,$FF,88,2,18,$FE,100,2,34,$FD,84,2,50,$FF,96
+				db	2,8,$FF,91,2,24,$FE,103,2,40,$FD,87,2,56,$FF,99
+
+; ===========================================================================
+; RENDER - one 20 ms render step: view transform, the wall geometry of this
+;   frame's column set, then one paint phase of the whole picture
+; ===========================================================================
+RENDER:
+				ld	a,(m_frame)
+				and	3
+				ld	(m_ph),a		; row phase 0..3
+				call	CALC_VIEW
+				call	GEOM_SET
+				call	PAINT
+				ld	a,(m_frame)
+				inc	a
+				ld	(m_frame),a
+				ret
+
+; ===========================================================================
+; CALC_VIEW - direction, plane, ray base, this frame's column set rays,
+;   position fraction bytes and cells. Everything is 8.8 fixed point with
+;   the position in 1/1024 cell units (cell = pos >> 10).
+; ===========================================================================
+CALC_VIEW:
+				; --- camera cell (cell = pos >> 10) ---
+				ld	a,(m_posx+1)
+				rrca
+				rrca
+				and	$3F
+				ld	(m_mx),a
+				ld	a,(m_posy+1)
+				rrca
+				rrca
+				and	$3F
+				ld	(m_my),a
+				; --- the projection (dx, dy, plane, ray bases, steps) depends
+				;     ONLY on the heading: skip it when the angle did not change
+				;     (driving straight is the common case) -------------------
+				ld	hl,(m_ang)
+				ld	de,(m_angc)
+				or	a
+				sbc	hl,de
+				jp	z,CV_POS
+				ld	hl,(m_ang)
+				ld	(m_angc),hl
+				ld	hl,(m_ang)
+				ld	de,512
+				add	hl,de
+				ld	a,l
+				ld	b,h
+				call	SIN2048
+				ld	(m_dx),hl
+				ld	hl,(m_ang)
+				ld	a,l
+				ld	b,h
+				call	SIN2048
+				ld	(m_dy),hl
+				; --- plane_x = -(dy*zoom/2048), plane_y = dx*zoom/2048 ---
+				ld	hl,(m_dy)
+				call	PLANE_PART
+				ld	a,(m_dy+1)
+				bit	7,a
+				jp	nz,CV_PX
+				call	NEG_HL
+CV_PX:
+				ld	(m_px),hl
+				ld	hl,(m_dx)
+				call	PLANE_PART
+				ld	a,(m_dx+1)
+				bit	7,a
+				jp	z,CV_PY
+				call	NEG_HL
+CV_PY:
+				ld	(m_py),hl
+				; --- plane >> 4 (one lattice column), used as the ray
+				;     step base and the per set start offset ---
+				ld	hl,(m_px)
+				ld	a,4
+				call	SHR_HL
+				ld	(m_bstepx),hl
+				ld	hl,(m_py)
+				ld	a,4
+				call	SHR_HL
+				ld	(m_bstepy),hl
+				; --- ray0 = dir - (31 * bstep) / 2: the 30 column fan is
+				;     centred on the view direction, so the screen centre
+				;     (the boundary of column 15 and 16) is the heading ---
+				ld	hl,(m_bstepx)
+				call	FAN_BASE
+				ex	de,hl
+				ld	hl,(m_dx)
+				or	a
+				sbc	hl,de
+				ld	(m_rayx),hl
+				ld	hl,(m_bstepy)
+				call	FAN_BASE
+				ex	de,hl
+				ld	hl,(m_dy)
+				or	a
+				sbc	hl,de
+				ld	(m_rayy),hl
+				; --- estep = 3 * (plane >> 4): the column step inside
+				;     this frame's set (the set holds every 3rd column) ---
+				ld	hl,(m_bstepx)
+				ld	de,(m_bstepx)
+				add	hl,de
+				ld	de,(m_bstepx)
+				add	hl,de
+				ld	(m_estepx),hl
+				ld	hl,(m_bstepy)
+				ld	de,(m_bstepy)
+				add	hl,de
+				ld	de,(m_bstepy)
+				add	hl,de
+				ld	(m_estepy),hl
+				; --- position fraction bytes: m_f = (pos & 1023) >> 2 ---
+CV_POS:
+				ld	a,(m_posx+1)
+				and	3
+				rrca
+				rrca
+				ld	c,a
+				ld	a,(m_posx)
+				rrca
+				rrca
+				and	$3F
+				or	c
+				ld	(m_fx),a
+				ld	a,(m_posy+1)
+				and	3
+				rrca
+				rrca
+				ld	c,a
+				ld	a,(m_posy)
+				rrca
+				rrca
+				and	$3F
+				or	c
+				ld	(m_fy),a
+				ret
+
+; ===========================================================================
+; GEOM_SET - wall geometry for this frame's column set: the columns
+;   first, first+3, first+6, ... (10 of the 30 painted columns), so every
+;   column's data is at most 2 frames old
+; ===========================================================================
+GEOM_SET:
+				; --- first = 1, 2, 3 cycling ---
+				ld	a,(m_gfirst)
+				inc	a
+				cp	3
+				jp	c,GS_F
+				xor	a
+GS_F:
+				ld	(m_gfirst),a
+				; --- the ray of the first column of the set ---
+				ld	hl,(m_rayx)
+				ld	de,(m_bstepx)
+				ld	a,(m_gfirst)
+				inc	a
+				ld	b,a
+GS_RX:
+				add	hl,de
+				djnz	GS_RX
+				ld	(m_curx),hl
+				ld	hl,(m_rayy)
+				ld	de,(m_bstepy)
+				ld	a,(m_gfirst)
+				inc	a
+				ld	b,a
+GS_RY:
+				add	hl,de
+				djnz	GS_RY
+				ld	(m_cury),hl
+				; --- the first geometry entry ---
+				ld	hl,GEOMBUF
+				ld	a,(m_gfirst)
+				inc	a
+				add	a,a
+				add	a,a
+				add	a,a
+				ld	e,a
+				ld	d,0
+				add	hl,de
+				ld	(m_ep),hl
+				ld	a,10
+				ld	(m_gcnt),a
+GS_LOOP:
+				ld	hl,(m_curx)
+				ld	(m_rayx1),hl
+				ld	hl,(m_cury)
+				ld	(m_rayy1),hl
+				call	GEOM_ONE
+				ld	hl,(m_curx)
+				ld	de,(m_estepx)
+				add	hl,de
+				ld	(m_curx),hl
+				ld	hl,(m_cury)
+				ld	de,(m_estepy)
+				add	hl,de
+				ld	(m_cury),hl
+				ld	hl,(m_ep)
+				ld	de,24			; the next entry is 3 columns on
+				add	hl,de
+				ld	(m_ep),hl
+				ld	a,(m_gcnt)
+				dec	a
+				ld	(m_gcnt),a
+				jp	nz,GS_LOOP
+				ret
+
+; ===========================================================================
+; GEOM_ONE - one wall column: DDA over the map for the ray (m_rayx1,m_rayy1)
+;   and store the barrier entry (bot row, v step, texture page, texture
+;   column) into (m_ep).
+;
+;   The map is 32 bytes per row in 2 consecutive pages with a fully walled
+;   border, so the DDA carries the cell address in HL and never needs a map
+;   range check: stepping x is +-1, stepping y is +-32 (which crosses into
+;   the second page exactly like the row layout does).
+; ===========================================================================
+GEOM_ONE:
+				; --- |rx| -> stepx, ddx = 1/|rx| ---
+				ld	hl,(m_rayx1)
+				ld	a,h
+				bit	7,a
+				jp	z,GO_RXP
+				call	NEG_HL
+				ld	a,$FF
+				ld	(m_stepx),a
+				jp	GO_RXA
+GO_RXP:
+				ld	a,1
+				ld	(m_stepx),a
+GO_RXA:
+				ld	(m_arx),hl
+				ld	a,h
+				cp	2
+				jp	c,GO_RXC
+				ld	hl,511
+GO_RXC:
+				add	hl,hl
+				ld	de,M1_RECIP
+				add	hl,de
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				ld	(m_ddx),de
+				; --- |ry| -> stepy, ddy = 1/|ry| ---
+				ld	hl,(m_rayy1)
+				ld	a,h
+				bit	7,a
+				jp	z,GO_RYP
+				call	NEG_HL
+				ld	a,$FF
+				ld	(m_stepy),a
+				jp	GO_RYA
+GO_RYP:
+				ld	a,1
+				ld	(m_stepy),a
+GO_RYA:
+				ld	(m_ary),hl
+				ld	a,h
+				cp	2
+				jp	c,GO_RYC
+				ld	hl,511
+GO_RYC:
+				add	hl,hl
+				ld	de,M1_RECIP
+				add	hl,de
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				ld	(m_ddy),de
+				; --- sidex0 ---
+				ld	a,(m_stepx)
+				bit	7,a
+				jp	nz,GO_SXN
+				ld	a,(m_fx)
+				or	a
+				jp	z,GO_SXFU
+				neg
+				jp	GO_SXM
+GO_SXFU:
+				ld	hl,(m_ddx)
+				ld	(m_sx),hl
+				jp	GO_SXD
+GO_SXN:
+				ld	a,(m_fx)
+				or	a
+				jp	z,GO_SXZE
+GO_SXM:
+				ld	de,(m_ddx)
+				call	MULFRAC
+				ld	(m_sx),hl
+				jp	GO_SXD
+GO_SXZE:
+				ld	hl,0
+				ld	(m_sx),hl
+GO_SXD:
+				; --- sidey0 ---
+				ld	a,(m_stepy)
+				bit	7,a
+				jp	nz,GO_SYN
+				ld	a,(m_fy)
+				or	a
+				jp	z,GO_SYFU
+				neg
+				jp	GO_SYM
+GO_SYFU:
+				ld	hl,(m_ddy)
+				ld	(m_sy),hl
+				jp	GO_SYD
+GO_SYN:
+				ld	a,(m_fy)
+				or	a
+				jp	z,GO_SYZE
+GO_SYM:
+				ld	de,(m_ddy)
+				call	MULFRAC
+				ld	(m_sy),hl
+				jp	GO_SYD
+GO_SYZE:
+				ld	hl,0
+				ld	(m_sy),hl
+GO_SYD:
+				; --- the map address of the camera cell ---
+				ld	a,(m_my)
+				ld	l,a
+				ld	h,0
+				add	hl,hl
+				ld	de,ROWTAB
+				add	hl,de
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				ld	a,(m_mx)
+				ld	l,a
+				ld	h,0
+				add	hl,de
+				; --- the pointer step deltas (+-1 / +-32) ---
+				ld	a,(m_stepx)
+				bit	7,a
+				jp	nz,GO_DXN
+				ld	a,1
+				ld	(m_dxlo),a
+				xor	a
+				ld	(m_dxhi),a
+				jp	GO_DXS
+GO_DXN:
+				ld	a,$FF
+				ld	(m_dxlo),a
+				ld	(m_dxhi),a
+GO_DXS:
+				ld	a,(m_stepy)
+				bit	7,a
+				jp	nz,GO_DYN
+				ld	a,32
+				ld	(m_dylo),a
+				xor	a
+				ld	(m_dyhi),a
+				jp	GO_DYS
+GO_DYN:
+				ld	a,$E0
+				ld	(m_dylo),a
+				ld	a,$FF
+				ld	(m_dyhi),a
+GO_DYS:
+				ld	bc,(m_sx)
+				ld	de,(m_sy)
+GO_DDA:
+				ld	a,b
+				cp	d
+				jp	c,GO_STEPX
+				jp	nz,GO_STEPY
+				ld	a,c
+				cp	e
+				jp	c,GO_STEPX
+GO_STEPY:
+				ld	a,1
+				ld	(m_side),a
+				ld	a,(m_dylo)
+				add	a,l
+				ld	l,a
+				ld	a,(m_dyhi)
+				adc	a,h
+				ld	h,a
+				ld	a,(m_ddy)
+				add	a,e
+				ld	e,a
+				ld	a,(m_ddy+1)
+				adc	a,d
+				ld	d,a
+				jp	GO_MAP
+GO_STEPX:
+				xor	a
+				ld	(m_side),a
+				ld	a,(m_dxlo)
+				add	a,l
+				ld	l,a
+				ld	a,(m_dxhi)
+				adc	a,h
+				ld	h,a
+				ld	a,(m_ddx)
+				add	a,c
+				ld	c,a
+				ld	a,(m_ddx+1)
+				adc	a,b
+				ld	b,a
+				jp	GO_MAP
+GO_MAP:
+				ld	a,(hl)
+				or	a
+				jp	nz,GO_HIT
+				jp	GO_DDA
+GO_HIT:
+				; --- the hit distance is the side that was stepped last, minus
+				;     that step: after the increment the side holds the next
+				;     boundary, i.e. one cell too far ---
+				push	af			; keep the wall id
+				ld	a,(m_side)
+				or	a
+				jp	nz,GO_HITD
+				ld	hl,(m_ddx)
+				ld	a,c
+				sub	l
+				ld	(m_dist),a
+				ld	a,b
+				sbc	a,h
+				ld	(m_dist+1),a
+				jp	GO_HIT2
+GO_HITD:
+				ld	hl,(m_ddy)
+				ld	a,e
+				sub	l
+				ld	(m_dist),a
+				ld	a,d
+				sbc	a,h
+				ld	(m_dist+1),a
+GO_HIT2:
+				pop	af			; A = the wall id again
+				ld	(m_wid),a		; keep it for the ship's tall wall
+				; --- texture page: slot*2 + (far ? 1 : 0) ---
+				dec	a
+				add	a,a
+				ld	c,a
+				ld	a,(m_dist+1)
+				cp	5
+				ld	a,0
+				jp	c,GO_TNR
+				ld	a,1
+GO_TNR:
+				add	a,c
+				add	a,TEX_P0
+				ld	(m_page),a
+				; --- distance clamp (min 1/16 cell) ---
+				ld	de,(m_dist)
+				ld	a,d
+				or	a
+				jp	nz,GO_DOK
+				ld	a,e
+				cp	16
+				jp	nc,GO_DOK
+				ld	de,16
+				ld	(m_dist),de
+GO_DOK:
+				; --- wall height: h = hdiv[dist >> 2] ---
+				ld	a,d
+				cp	8
+				jp	nc,GO_HFAR
+				ld	a,e
+				rrca
+				rrca
+				and	$3F
+				ld	c,a
+				ld	a,d
+				and	3
+				add	a,a
+				add	a,a
+				add	a,a
+				add	a,a
+				add	a,a
+				add	a,a
+				or	c
+				ld	l,a
+				ld	a,d
+				rrca
+				rrca
+				and	1
+				add	a,HDIV_P0
+				ld	h,a
+				jp	GO_HGOT
+GO_HFAR:
+				ld	a,d
+				sub	8
+				ld	l,a
+				ld	h,HDIV_P2
+GO_HGOT:
+				ld	a,(hl)
+				srl	a			; the barrier is half as tall as the
+				add	a,HORIZON		; m2d wall: bot = 108 + h/2
+				cp	ROW_HI+1
+				jp	c,GO_BOT
+				ld	a,ROW_HI
+GO_BOT:
+				ld	(m_bot),a
+				; --- the barrier is a LOW kerb: its screen top is
+				;     HORIZON + 0.656 * (bot - HORIZON), i.e. a kerb of
+				;     about a third of the camera height. Only that low
+				;     band is painted, so the road stays visible.
+				;     The SHIP is the exception: a much TALLER kerb, but its
+				;     top stays BELOW the horizon: the sky above row 107 is
+				;     static, a wall painting into it would leave debris ---
+				sub	HORIZON
+				ld	b,a			; d = bot - HORIZON
+				ld	a,(m_wid)
+				cp	SHIP_CELL
+				jp	z,GO_TSHIP
+				ld	a,b
+				srl	a
+				ld	c,a			; d>>1
+				ld	a,b
+				srl	a
+				srl	a
+				srl	a
+				add	a,c			; d>>1 + d>>3
+				ld	c,a
+				ld	a,b
+				srl	a
+				srl	a
+				srl	a
+				srl	a
+				srl	a
+				add	a,c			; + d>>5
+				add	a,HORIZON
+				jp	GO_TOPST
+GO_TSHIP:
+				ld	a,b
+				srl	a
+				srl	a			; d >> 2
+				add	a,HORIZON		; top = 108 + d/4 (below the sky)
+GO_TOPST:
+				ld	(m_top),a
+				; --- texture v step for the visible kerb band ---
+				ld	c,a
+				ld	a,(m_bot)
+				sub	c			; band = bot - top
+				ld	l,a
+				ld	h,0
+				add	hl,hl
+				ld	de,VSTEP_BASE
+				add	hl,de
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				ld	(m_vstep),de
+				; --- texture column along the wall ---
+				ld	a,(m_side)
+				or	a
+				jp	nz,GO_TEY
+				ld	hl,(m_ary)
+				call	TEXSUM
+				ld	c,a
+				ld	a,(m_rayy1+1)
+				bit	7,a
+				jp	nz,GO_UNEG
+				ld	a,c
+				add	a,128
+				jp	GO_TSET
+GO_UNEG:
+				ld	a,128
+				sub	c
+				jp	GO_TSET
+GO_TEY:
+				ld	hl,(m_arx)
+				call	TEXSUM
+				ld	c,a
+				ld	a,(m_rayx1+1)
+				bit	7,a
+				jp	nz,GO_UXN
+				ld	a,(m_fx)
+				add	a,c
+				jp	GO_TSET
+GO_UXN:
+				ld	a,(m_fx)
+				sub	c
+GO_TSET:
+				and	$F0
+				ld	(m_tcb),a
+				; --- store the geometry entry ---
+				ld	ix,(m_ep)
+				ld	a,(m_bot)
+				ld	(ix+0),a
+				ld	a,(m_top)
+				ld	(ix+1),a
+				ld	hl,(m_vstep)
+				ld	(ix+2),l
+				ld	(ix+3),h
+				ld	a,(m_page)
+				ld	(ix+4),a
+				ld	a,(m_tcb)
+				ld	(ix+5),a
+				ret
+
+; ===========================================================================
+; TEXSUM - HL = |component| (0..511) -> A = low byte of (dist * comp) >> 8
+;   Two step 8x8 multiply. NOTE: the m2d original multiplied the LOW byte of
+;   a component >= 256 by its NEGATION here, i.e. it computed
+;   (dist * (512 - comp)) >> 8: the texture coordinate then advanced with the
+;   wrong scale and every textured face was sheared horizontally (which read
+;   as "the track comes at me diagonally instead of head on"). The exact value
+;   is required:
+;     comp = 256 + comp_lo  ->  (dist*comp)>>8 = dist + ((dist*comp_lo)>>8)
+; ===========================================================================
+TEXSUM:
+				ld	a,h
+				or	a
+				jp	nz,TS_BIG
+				ld	c,l
+				ld	a,(m_dist+1)
+				ld	b,a
+				call	MUL8
+				ld	a,l
+				ld	(m_ts1),a
+				ld	a,(m_dist)
+				ld	b,a
+				call	MUL8
+				ld	a,(m_ts1)
+				add	a,h
+				ret
+TS_BIG:
+				ld	c,l			; comp low byte (its 256 part is
+							; added back as dist below)
+				ld	a,(m_dist+1)
+				ld	b,a
+				call	MUL8
+				ld	a,l
+				ld	(m_ts1),a
+				ld	a,(m_dist)
+				ld	b,a
+				call	MUL8
+				ld	a,h
+				ld	c,a
+				ld	a,(m_ts1)
+				add	a,c
+				ld	c,a
+				ld	a,(m_dist)
+				add	a,c
+				ret
+
+; ===========================================================================
+; PAINT - one phase of the picture:
+;   1. the road: the rows r0, r0+4, r0+8, .. (r0 = HORIZON + phase) get a
+;      full width row: BLACK, with a THIN dark red motion stripe (25% duty,
+;      the low byte of distance-travelled in 64..127); the wall bands and
+;      their yellow base line follow in pass 2
+;   2. the kerbs: for every column the rows of this phase that fall in
+;      [top, bot] get the wall texture byte, two bytes (4 px) wide so
+;      the lattice has no holes. The road rows of a frame are a superset
+;      of the kerb rows, so pass 1 never leaves a hole in a kerb.
+; ===========================================================================
+PAINT:
+				ld	a,(m_ph)
+				add	a,HORIZON
+				ld	(m_r0),a
+				ld	b,a
+				ld	a,ROW_HI
+				sub	b
+				srl	a
+				srl	a			; (ROW_HI - r0) / BST
+				inc	a
+				ld	(m_nrows),a
+				; --- pass 1: the road rows ---
+				ld	a,(m_r0)
+				ld	l,a
+				ld	h,0
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				ld	de,VID_BASE
+				add	hl,de
+				ld	(m_rowp),hl
+				ld	a,(m_r0)
+				sub	HORIZON
+				add	a,a			; 2 bytes per row entry
+				ld	e,a
+				ld	d,0
+				ld	hl,DISTLO
+				add	hl,de
+				ld	(m_distp),hl
+PD_RW:
+				; --- road colour: a THIN dark red stripe (25% duty) so the
+				;     road is mostly black; the stripes scroll towards the
+				;     viewer with the travelled distance (motion cue)
+				ld	hl,(m_distp)
+				ld	a,(hl)
+				ld	hl,m_trav
+				sub	(hl)
+				and	$C0
+				cp	$40
+				ld	a,GROUND_BYTE
+				jp	nz,PD_RW2
+				ld	a,GROUND_ALT
+PD_RW2:
+				ld	b,a
+				ld	c,a
+				ld	hl,(m_rowp)
+				call	FILL_ROW
+				; --- next phase row: FILL_ROW left HL at r+1 ---
+				ld	de,64*BST-64
+				add	hl,de
+				ld	(m_rowp),hl
+				; --- DISTLO += BST entries (2 bytes each) ---
+				ld	hl,(m_distp)
+				ld	de,2*BST
+				add	hl,de
+				ld	(m_distp),hl
+				ld	a,(m_nrows)
+				dec	a
+				ld	(m_nrows),a
+				jp	nz,PD_RW
+				; --- pass 2: the barrier texture rows ---
+				ld	hl,GEOMBUF+8
+				ld	(m_ep),hl
+				ld	a,1
+				ld	(m_scol),a
+PD_COL:
+				ld	ix,(m_ep)
+				; --- the kerb band is top..bot: this phase paints the
+				;     rows r0, r0+4, .. that fall inside the band, so the
+				;     rows above the kerb keep the asphalt of pass 1 ---
+				ld	a,(m_r0)
+				ld	b,a			; r0 = HORIZON + phase
+				ld	(m_rrow),a
+				ld	c,(ix+1)		; the kerb's top row
+				ld	a,c
+				cp	b
+				jp	c,PDP_ROWS		; top < r0 -> start at r0
+				sub	b
+				add	a,3
+				srl	a
+				srl	a			; k0 = ceil((top - r0) / BST)
+				ld	e,a
+				ld	a,b
+				add	a,e
+				add	a,e
+				add	a,e
+				add	a,e			; r = r0 + BST * k0
+				ld	(m_rrow),a
+PDP_ROWS:
+				ld	c,(ix+0)		; bot
+				ld	a,(m_rrow)
+				cp	c
+				jp	c,PDP_IN		; r < bot
+				jp	z,PDP_IN		; r == bot: the last row of the
+							; band still carries a texel
+				jp	PD_NEXT			; r > bot: nothing to paint
+PDP_IN:
+				ld	b,a
+				ld	a,c
+				sub	b
+				srl	a
+				srl	a			; (bot - r) / BST
+				inc	a
+				ld	(m_ntex),a
+				; --- IY = tcb*256 + v0, v0 = (r - top) * vstep (0..3 steps):
+				;     the texture is anchored on the kerb's own top edge,
+				;     so the curb picture stands exactly on its height ---
+				ld	a,(m_rrow)
+				ld	c,a
+				ld	a,(ix+1)
+				ld	b,a
+				ld	a,c
+				sub	b			; d = r - top (0..3)
+				ld	h,(ix+5)
+				ld	l,0
+				ld	e,(ix+2)
+				ld	d,(ix+3)
+				or	a
+				jp	z,PD_V0
+				ld	b,a
+PD_V0L:
+				add	hl,de
+				djnz	PD_V0L
+PD_V0:
+				push	hl
+				pop	iy
+				; --- DE' = BST * vstep ---
+				ex	de,hl
+				add	hl,hl
+				add	hl,hl
+				ex	de,hl
+				exx
+				; --- HL = the screen address of (r, byte column 2*scol) ---
+				ld	a,(m_rrow)
+				ld	l,a
+				ld	h,0
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				ld	de,VID_BASE
+				add	hl,de
+				ld	a,(m_scol)
+				add	a,a
+				add	a,COL0-2
+				ld	e,a
+				ld	d,0
+				add	hl,de
+				ld	a,(ix+4)
+				ld	d,a			; D = texture page
+				; --- line flag: the last lattice row of this phase is
+				;     bot or bot-1 -> paint it with EDGE_LINE_C. Each phase
+				;     paints its own base row, so the line is STABLE ---
+				ld	a,(m_ph)
+				ld	b,a
+				ld	a,(ix+0)
+				sub	b
+				and	3
+				cp	2
+				ld	c,1
+				jp	c,PD_LF
+				ld	c,0
+PD_LF:
+				ld	a,(m_ntex)
+				dec	a			; the rows BEFORE the last one
+				jp	z,PD_LAST		; a single row: it is the last one
+				ld	b,a
+PD_TX:
+				ld	a,iyh
+				ld	e,a
+				ld	a,(de)
+				ld	(hl),a
+				inc	hl
+				ld	(hl),a			; the column is 2 bytes (4 px) wide
+				dec	hl			; back to the first byte of the
+				inc	h			; pair, then +4 rows (BST)
+				exx
+				add	iy,de
+				exx
+				djnz	PD_TX
+PD_LAST:
+				ld	a,c			; the last row of this phase: the base
+				or	a			; line colour when the flag is set
+				jp	z,PD_LT
+				ld	a,EDGE_LINE_C
+				jp	PD_LW
+PD_LT:
+				ld	a,iyh
+				ld	e,a
+				ld	a,(de)
+PD_LW:
+				ld	(hl),a
+				inc	hl
+				ld	(hl),a
+				dec	hl
+PD_NEXT:
+				ld	hl,(m_ep)
+				ld	de,8
+				add	hl,de
+				ld	(m_ep),hl
+				ld	a,(m_scol)
+				inc	a
+				ld	(m_scol),a
+				cp	COLS+1
+				jp	c,PD_COL
+				ret
+
+; ===========================================================================
+; SHR_HL - arithmetic shift right of HL by A positions (A = 0..7)
+; ===========================================================================
+SHR_HL:
+				or	a
+				ret	z
+				ld	b,a
+SHR_HL_L:
+				sra	h
+				rr	l
+				djnz	SHR_HL_L
+				ret
+
+; ===========================================================================
+; FAN_BASE - HL = (31 * HL) / 2: the ray0 offset that centres the 30 column
+;   fan on the view direction (column boundary 15/16 = heading)
+; ===========================================================================
+FAN_BASE:
+				push	hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl
+				add	hl,hl			; 32 * bstep
+				pop	de			; bstep
+				or	a
+				sbc	hl,de			; 31 * bstep
+				sra	h
+				rr	l			; / 2
+				ret
+
+; ===========================================================================
+; NEG_HL - HL = -HL
+; ===========================================================================
+NEG_HL:
+				xor	a
+				sub	l
+				ld	l,a
+				ld	a,0
+				sbc	a,h
+				ld	h,a
+				ret
+
+; ===========================================================================
+; SIN2048 - A = angle low byte, B = angle bits 8..10
+;   -> HL = 256 * sin(2*pi*angle/2048), 8.8 signed
+; ===========================================================================
+SIN2048:
+				ld	c,a
+				ld	a,b
+				and	1
+				ld	l,c
+				ld	h,a
+				ld	de,SIN_BASE
+				add	hl,de
+				ld	a,b
+				rrca
+				and	3
+				ld	c,a
+				and	1
+				jp	z,SIN_A0
+				ex	de,hl
+				ld	hl,SIN_BASE+SIN_BASE+511
+				or	a
+				sbc	hl,de
+SIN_A0:
+				ld	e,(hl)
+				ld	d,0
+				ld	a,c
+				cp	2
+				jp	c,SIN_DONE
+				xor	a
+				sub	e
+				ld	e,a
+				ld	a,0
+				sbc	a,d
+				ld	d,a
+SIN_DONE:
+				ex	de,hl
+				ret
+
+; ===========================================================================
+; PLANE_PART - HL = |component| * zoom / 2048
+; ===========================================================================
+PLANE_PART:
+				bit	7,h
+				jp	z,PPA
+				call	NEG_HL
+PPA:
+				srl	h
+				rr	l
+				ld	a,l
+				ld	c,a
+				ld	a,(m_zoom+1)
+				ld	b,a
+				call	MUL8
+				srl	h
+				rr	l
+				srl	h
+				rr	l
+				ld	(m_pp1),hl
+				ld	a,(m_zoom)
+				ld	b,a
+				call	MUL8
+				ld	a,h
+				rrca
+				rrca
+				and	$3F
+				ld	e,a
+				ld	d,0
+				ld	hl,(m_pp1)
+				add	hl,de
+				ret
+
+; ===========================================================================
+; MUL8 - C * B -> HL (both 0..255, quarter square table)
+; ===========================================================================
+MUL8:
+				ld	h,0
+				ld	l,c
+				ld	d,0
+				ld	e,b
+				add	hl,de
+				add	hl,hl
+				ld	de,M1_SQ
+				add	hl,de
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				push	de
+				ld	a,c
+				sub	b
+				jp	nc,MUL8_ABS
+				neg
+MUL8_ABS:
+				ld	l,a
+				ld	h,0
+				add	hl,hl
+				ld	de,M1_SQ
+				add	hl,de
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				ex	de,hl
+				pop	de
+				ex	de,hl
+				or	a
+				sbc	hl,de
+				ret
+
+; ===========================================================================
+; MULFRAC - A = g (1..255), DE = dd (0..65535) -> HL = (g * dd) >> 8
+; ===========================================================================
+MULFRAC:
+				ld	c,a
+				ld	a,e
+				ld	(m_mfd),a
+				ld	b,d
+				call	MUL8
+				ld	(m_mfp),hl
+				ld	a,(m_mfd)
+				ld	b,a
+				call	MUL8
+				ld	a,h
+				ld	e,a
+				ld	d,0
+				ld	hl,(m_mfp)
+				add	hl,de
+				ret
+
+; ===========================================================================
+; SMUL - HL = signed 8.8 value, A = signed speed -> HL = (HL * A) >> 8
+; ===========================================================================
+SMUL:
+				or	a
+				jp	z,SMUL_Z
+				ld	c,a
+				xor	a
+				ld	(m_smsign),a
+				bit	7,h
+				jp	z,SMUL_VP
+				call	NEG_HL
+				ld	a,(m_smsign)
+				xor	1
+				ld	(m_smsign),a
+SMUL_VP:
+				bit	7,c
+				jp	z,SMUL_SP
+				ld	a,c
+				neg
+				ld	c,a
+				ld	a,(m_smsign)
+				xor	1
+				ld	(m_smsign),a
+SMUL_SP:
+				ld	a,h
+				ld	(m_smvh),a
+				ld	b,l
+				call	MUL8
+				ld	a,h
+				ld	(m_smp),a
+				ld	a,(m_smvh)
+				ld	b,a
+				call	MUL8
+				ld	a,(m_smp)
+				ld	e,a
+				ld	d,0
+				add	hl,de
+				ld	a,(m_smsign)
+				or	a
+				ret	z
+				call	NEG_HL
+				ret
+SMUL_Z:
+				ld	hl,0
+				ret
+
+; ===========================================================================
+; DESCRIPTION SCREEN TEXT (printed on the loader title picture, rows 7..17)
+; ===========================================================================
+itxt0:				db	"A PLAZMA BOLYGÓ FELSZÍNÉN VAGY. ",0
+itxt1:				db	"ÁT KELL JUTNOD EGY LABIRINTUSON.",0
+itxt2:				db	"CÉL, HOGY ELÉRD A MENTŐHAJÓDAT! ",0
+itxt3:				db	"A VISSZASZÁMLÁLÁS AZONNAL INDUL,",0
+itxt4:				db	"AMINT MEGJELENIK A BOLYGÓ FEL-  ",0
+itxt5:				db	"SZÍN. SIESS ÉS KERESD MEG AZ ŰR-",0
+itxt6:				db	"HAJÓDAT, ÉS MENEKÜLJ A BOLYGÓRÓL",0
+itxt7:				db	"A SZÍNES FALAK ZÁRNAK, A FEKETE ",0
+itxt8:				db	"ÚT JÁRHATÓ. IRÁNYÍTÁS: JOYSTICK-",0
+itxt9:				db	"KAL VAGY FEL/LE/BALRA/JOBRA BIL-",0
+itxt10:				db	"LENTYŰKKEL. KILÉPÉS - ESC GOMB  ",0
+itxt11:				db	"HA AZ IDŐ LEJÁR, ROBBAN A HAJÓ. ",0
+
+; ===========================================================================
+; HIGHSCORE TEXT (same layout as PLASMOID 1/2)
+; ===========================================================================
+	gratu_szoveg:		db	"      GRATULÁLOK KAPITÁNY!      ",0
+				db	"     PONTSZÁMOD -               ",0
+				db	"    OROSZOLIVÉR - 006000000     ",0
+				db	"DOBERDOBROTHERS - 005000000     ",0
+				db	"       BERYSOFT - 004000000     ",0
+				db	"           GECO - 003000000     ",0
+				db	"       ANYSTONE - 002000000     ",0
+				db	"        KKS2003 - 001000000     ",0
+
+; ===========================================================================
+; END SEQUENCES - ported from PLASMOID 1/2
+; ===========================================================================
+	btn_mute:
+				xor	a
+				out	($04),a
+				out	($05),a
+				ret
+
+; point the $0038 vector at the loader's IT (needed by the music mixer)
+	SET_MUSIC_IT:
+				ld	a,$C3
+				ld	($0038),a
+				ld	hl,IT_HANDLER
+				ld	($0039),hl
+				ret
+
+; ===========================================================================
+; GAME OVER - time ran out: explosion effect, then the 3-gameover picture,
+;   the game-over digi and the outro music (same flow as PLASMOID 2).
+; ===========================================================================
+	game_over:
+				di
+				call	btn_mute
+				call	SET_MUSIC_IT
+				ld	a,8			; dark red border
+				out	($00),a
+				ld	a,4			; dark red background
+				out	($60),a
+				; --- final explosion: white noise + random CRTC start;
+				;     the noise source is the U2 zx7 blob area ---
+				ld	a,PAGE_U2
+				out	($02),a
+				ld	de,zx_warn3
+				ld	b,60
+	GOE_LOOP:
+				ld	a,(de)
+				and	b
+				or	1
+				out	($06),a
+				ld	a,12
+				out	(112),a
+				ld	a,(de)
+				and	16
+				out	(113),a
+				ld	a,13
+				out	(112),a
+				inc	de
+				ld	a,(de)
+				out	(113),a
+				inc	de
+				ld	a,64
+	GOE_C0:
+				dec	a
+				jp	nz,GOE_C0
+	GOE_CNT:
+				ld	a,100
+				dec	a
+				ld	(GOE_CNT+1),a
+				jp	nz,GOE_LOOP
+				ld	a,100
+				ld	(GOE_CNT+1),a
+				djnz	GOE_LOOP
+				; --- restore CRTC + 16 colour mode ---
+				ld	a,12
+				out	(112),a
+				xor	a
+				out	(113),a
+				ld	a,13
+				out	(112),a
+				xor	a
+				out	(113),a
+				call	CRTC_DISABLE
+				xor	a
+				out	($00),a
+				ld	a,2			; 16 color mode
+				out	($06),a
+				ld	(GR_MODE+1),a
+				; --- picture: U2 blob -> U3 scratch -> ZX7 to the VID ---
+				ld	hl,zx_go3_pic
+				ld	de,$c000
+				ld	bc,GO3_PIC_LEN
+				ldir
+				ld	a,PAGE_VID
+				out	($02),a
+				ld	hl,$c000
+				ld	de,$8000
+				call	ZX7_DECOMPRESS
+				; --- digi (U2) ---
+				ld	a,PAGE_U2
+				out	($02),a
+				ld	hl,zx_go_digi
+				ld	de,MUSIC_DATA
+				call	ZX7_DECOMPRESS
+				call	CRTC_ENABLE
+				ld	hl,MUSIC_DATA
+				ld	de,GO_DIGI_LEN
+				ld	c,2			; graphics 16
+				call	PLAY_DIGI_SOUND
+				; --- music (U1 blob) ---
+				ld	hl,zx_outro
+				ld	de,MUSIC_DATA
+				call	ZX7_DECOMPRESS
+				ld	bc,0
+				ld	(CH1_VOL_RELEASE+1),bc
+				ld	(CH2_VOL_RELEASE+1),bc
+				ld	(CH3_VOL_RELEASE+1),bc
+				ld	a,$14
+				ld	(CH1_VOLUME+1),a
+				ld	a,$04
+				ld	(CH2_VOLUME+1),a
+				ld	a,$14
+				ld	(CH3_VOLUME+1),a
+				ei
+				call	START_MUSIC_MIXER
+	GO_WAIT:
+				halt
+				ld	a,7
+				out	($03),a
+				in	a,($58)
+				bit	5,a			; SPACE?
+				jp	z,GO_DONE
+				ld	a,8
+				out	($03),a
+				in	a,($58)
+				bit	3,a			; FIRE?
+				jp	nz,GO_WAIT
+	GO_DONE:
+				call	STOP_MUSIC_MIXER
+				jp	highscore
+
+; ===========================================================================
+; REWARD - arrival: 1-rewardTVC picture + congratulations digi + credit music
+; ===========================================================================
+	reward:
+				di
+				call	btn_mute
+				call	SET_MUSIC_IT
+				xor	a
+				out	($00),a			; black border
+				call	CRTC_DISABLE
+				ld	a,2			; 16 color mode
+				out	($06),a
+				ld	(GR_MODE+1),a
+				; --- picture: U2 blob -> U3 scratch -> ZX7 to the VID ---
+				ld	a,PAGE_U2
+				out	($02),a
+				ld	hl,zx_cong_pic
+				ld	de,$c000
+				ld	bc,CONG_PIC_LEN
+				ldir
+				ld	a,PAGE_VID
+				out	($02),a
+				ld	hl,$c000
+				ld	de,$8000
+				call	ZX7_DECOMPRESS
+				; --- digi (U1 blob) ---
+				ld	hl,zx_cong_digi
+				ld	de,MUSIC_DATA
+				call	ZX7_DECOMPRESS
+				call	CRTC_ENABLE
+				ld	hl,MUSIC_DATA
+				ld	de,CONG_DIGI_LEN
+				ld	c,2			; graphics 16
+				call	PLAY_DIGI_SOUND
+				; --- music: the loader's credit tune ---
+				ld	hl,MUSIC2_DATA_ZX7
+				ld	de,MUSIC_DATA
+				call	ZX7_DECOMPRESS
+				ld	a,PAGE_VID
+				out	($02),a
+				ld	bc,16
+				ld	(CH1_VOL_RELEASE+1),bc
+				ld	bc,0
+				ld	(CH2_VOL_RELEASE+1),bc
+				ld	bc,16
+				ld	(CH3_VOL_RELEASE+1),bc
+				ld	a,$14
+				ld	(CH1_VOLUME+1),a
+				ld	a,$0C
+				ld	(CH2_VOLUME+1),a
+				ld	a,$10
+				ld	(CH3_VOLUME+1),a
+				ei
+				call	START_MUSIC_MIXER
+	RE_WAIT:
+				halt
+				ld	a,(MUSICPOS+2)
+				cp	$E5
+				jp	nz,RE_FC
+				ld	a,(MUSICPOS+1)
+				cp	$80
+				jp	c,RE_FC
+				ld	bc,ADSR_CH_03
+				ld	(CH3_VOL_RELEASE+1),bc
+				ld	a,$10
+				ld	(CH3_VOLUME+1),a
+				ld	hl,MUSIC_DATA-1
+				ld	(MUSICPOS+1),hl
+	RE_FC:
+				ld	a,(MUSICPOS+2)
+				cp	$D2
+				jp	nz,RE_KEY
+				ld	a,(MUSICPOS+1)
+				cp	$40
+				jp	c,RE_KEY
+				ld	bc,ADSR_CH_03_2
+				ld	(CH3_VOL_RELEASE+1),bc
+				ld	a,$14
+				ld	(CH3_VOLUME+1),a
+	RE_KEY:
+				ld	a,7
+				out	($03),a
+				in	a,($58)
+				bit	3,a			; ESC?
+				jp	z,RE_DONE
+				bit	5,a			; SPACE?
+				jp	z,RE_DONE
+				ld	a,8
+				out	($03),a
+				in	a,($58)
+				bit	3,a			; FIRE?
+				jp	nz,RE_WAIT
+	RE_DONE:
+				call	STOP_MUSIC_MIXER
+				; --- store this escape's result into the shared slot, exactly
+				;     like the highscore path would (500000 on arrival) ---
+				ld	hl,FINALE_ARRIVE_SCORE&$FFFF
+				ld	(HS_3),hl
+				ld	a,FINALE_ARRIVE_SCORE>>16
+				ld	(HS_3+2),a
+				call	CHECK_FINALE
+				jp	c,finale			; all conditions met: FINALE
+				jp	highscore
+
+; ===========================================================================
+; HIGHSCORE - title picture + credits + the 3-game sum
+;   PLASMOID 3 result: 0 (time up / ESC) or 500000 (arrival)
+; ===========================================================================
+	highscore:
+				call	SET_MUSIC_IT
+				ei
+				halt
+				ld	a,PAGE_VID
+				out	($02),a
+				; --- the result: 500000 on arrival, 0 otherwise ---
+				xor	a
+				ld	(score1),a
+				ld	(score2),a
+				ld	(score3),a
+				ld	a,(m_arr)
+				or	a
+				jp	z,HS_CALC
+				ld	a,$20			; 500000 = $07A120
+				ld	(score1),a
+				ld	a,$A1
+				ld	(score2),a
+				ld	a,$07
+				ld	(score3),a
+	HS_CALC:
+				; store this result into HS_3
+				ld	hl,score1
+				ld	de,HS_3
+				ld	bc,3
+				ldir
+				; add HS_1
+				ld	hl,HS_1
+				ld	a,(score1)
+				add	a,(hl)
+				ld	(score1),a
+				inc	hl
+				ld	a,(score2)
+				adc	a,(hl)
+				ld	(score2),a
+				inc	hl
+				ld	a,(score3)
+				adc	a,(hl)
+				ld	(score3),a
+				; add HS_2
+				ld	hl,HS_2
+				ld	a,(score1)
+				add	a,(hl)
+				ld	(score1),a
+				inc	hl
+				ld	a,(score2)
+				adc	a,(hl)
+				ld	(score2),a
+				inc	hl
+				ld	a,(score3)
+				adc	a,(hl)
+				ld	(score3),a
+				call	score_to_str
+				call	CRTC_DISABLE
+				call	CLS
+				xor	a
+				out	($60),a
+				out	($61),a
+				out	($62),a
+				out	($63),a
+				ld	a,1			; 4 color mode
+				out	($06),a
+				ld	(GR_MODE+1),a
+				ld	hl,TITLE_PIC_ZX7
+				ld	de,$8000
+				call	ZX7_DECOMPRESS
+				call	COPYRIGHT_TEXT
+				call	CRTC_ENABLE
+				halt
+				halt
+				halt
+				halt
+				halt
+				ld	a,$55			; white
+				out	($61),a
+				ld	a,$45			; magenta
+				out	($62),a
+				ld	a,$54			; yellow
+				out	($63),a
+				ld	a,PAGE_VID
+				out	($02),a
+				xor	a
+				ld	(color_and_value_1),a
+				ld	(color_and_value_1+1),a
+				ld	(color_and_value_1+2),a
+				ld	(color_and_value_1+3),a
+				ld	(color_and_value_2),a
+				ld	(color_and_value_2+1),a
+				ld	(color_and_value_2+2),a
+				ld	(color_and_value_2+3),a
+				ld	bc,$0108
+				call	RST30DB3
+				ld	de,gratu_szoveg
+				call	RST30DB2
+				ld	bc,$010B
+				call	RST30DB3
+				ld	de,gratu_szoveg + 33
+				call	RST30DB2
+				ld	bc,$010D
+				call	RST30DB3
+				ld	de,gratu_szoveg + 2*33
+				call	RST30DB2
+				ld	bc,$010E
+				call	RST30DB3
+				ld	de,gratu_szoveg + 3*33
+				call	RST30DB2
+				ld	bc,$010F
+				call	RST30DB3
+				ld	de,gratu_szoveg + 4*33
+				call	RST30DB2
+				ld	bc,$0110
+				call	RST30DB3
+				ld	de,gratu_szoveg + 5*33
+				call	RST30DB2
+				ld	bc,$0111
+				call	RST30DB3
+				ld	de,gratu_szoveg + 6*33
+				call	RST30DB2
+				ld	bc,$0112
+				call	RST30DB3
+				ld	de,gratu_szoveg + 7*33
+				call	RST30DB2
+				ld	a,$07			; extra color for the number
+				ld	(color_and_value_1),a
+				ld	(color_and_value_1+1),a
+				ld	(color_and_value_1+2),a
+				ld	(color_and_value_1+3),a
+				ld	(color_and_value_2),a
+				ld	(color_and_value_2+1),a
+				ld	(color_and_value_2+2),a
+				ld	(color_and_value_2+3),a
+				ld	bc,$130B
+				call	RST30DB3
+				ld	de,scoreP
+				call	RST30DB2
+				xor	a
+				ld	(score1),a
+				ld	(score2),a
+				ld	(score3),a
+				; --- the credit music is loaded only NOW: the ZX7
+				;     decompressor fills the whole U3 page ---
+				call	LOAD_CREDIT_MUSIC
+				ld	a,PAGE_VID
+				out	($02),a
+				call	START_MUSIC_MIXER
+	HS_W:
+				halt
+				ld	a,(MUSICPOS+2)
+				cp	$D2
+				jp	nz,HS_KEY
+				ld	a,(MUSICPOS+1)
+				cp	$A0
+				jp	c,HS_KEY
+				jp	HS_END
+	HS_KEY:
+				ld	a,7
+				out	($03),a
+				in	a,($58)
+				bit	5,a			; SPACE?
+				jp	z,HS_END
+				ld	a,8
+				out	($03),a
+				in	a,($58)
+				bit	3,a			; FIRE?
+				jp	nz,HS_W
+	HS_END:
+				jp	full_restart
+
+; ===========================================================================
+; SCORE PRINT HELPERS (ported from PLASMOID 1/2)
+; ===========================================================================
+	score_to_str:
+				ld	a,(score1)
+				ld	(temp_score),a
+				ld	a,(score2)
+				ld	(temp_score+1),a
+				ld	a,(score3)
+				ld	(temp_score+2),a
+				ld	hl,DecTable
+				ld	de,scoreSTR
+				ld	b,8
+	ST_DL:
+				ld	c,'0'
+	ST_SL:
+				call	Sub24IfPossible
+				jp	c,ST_DD
+				inc	c
+				jp	ST_SL
+	ST_DD:
+				ld	a,c
+				ld	(de),a
+				inc	de
+				inc	hl
+				inc	hl
+				inc	hl
+				djnz	ST_DL
+				xor	a
+				ld	(de),a			; explicit terminator
+				ret
+
+	Sub24IfPossible:
+				push	de
+				push	hl
+				push	bc
+				ld	c,(hl)
+				inc	hl
+				ld	b,(hl)
+				inc	hl
+				ld	d,(hl)
+				ld	a,(temp_score)
+				sub	c
+				ld	e,a
+				ld	a,(temp_score+1)
+				sbc	a,b
+				ld	l,a
+				ld	a,(temp_score+2)
+				sbc	a,d
+				jp	c,ST_FAIL
+				ld	(temp_score+2),a
+				ld	a,l
+				ld	(temp_score+1),a
+				ld	a,e
+				ld	(temp_score),a
+				pop	bc
+				pop	hl
+				pop	de
+				or	a
+				ret
+	ST_FAIL:
+				pop	bc
+				pop	hl
+				pop	de
+				scf
+				ret
+
+	DecTable:
+				db	$80,$96,$98		; 10 000 000
+				db	$40,$42,$0F		; 1 000 000
+				db	$A0,$86,$01		; 100 000
+				db	$10,$27,$00		; 10 000
+				db	$E8,$03,$00		; 1 000
+				db	$64,$00,$00		; 100
+				db	$0A,$00,$00		; 10
+				db	$01,$00,$00		; 1
+
+; ===========================================================================
+; scratch variables (U0, directly after the code)
+; ===========================================================================
+m_frame		db	0			; frame counter (phase + geometry set)
+m_ph		db	0			; frame & 3 (row phase)
+m_r0		db	0			; first painted row of this phase
+m_nrows		db	0			; painted rows in this phase
+m_srow		db	0			; static layer row counter
+m_rowp		dw	0			; road row write pointer
+m_distp		dw	0			; DISTLO pointer of this phase
+FR_SP		dw	0			; FILL_ROW saved stack pointer
+m_ntex		db	0			; barrier rows of the current column
+m_scol		db	0			; paint column counter
+m_gfirst	db	0			; geometry set: 0..2
+m_gcnt		db	0			; geometry column counter
+m_trav		db	0
+m_blk		db	0
+m_r8		db	0
+m_r7		db	0
+m_time		dw	0			; remaining 0.2 s ticks (0..250)
+m_ticks		db	0			; 50 Hz tick counter (one per 20 ms frame)
+m_vsync		db	0			; set by the IRQ1 (frame start) phase
+m_tseen		db	0			; last processed tick
+m_sec		db	0			; remaining whole seconds
+m_tdiv		db	0			; sub-second divider 0..4
+m_t50		db	0			; 50 Hz IT -> 5 Hz divider 0..9
+m_heat_div	db	0			; heat bar divider 0..19
+m_heat_blocks	db	0			; lit heat blocks 0..15
+m_heat_col	db	0			; current heat bar colour
+m_sec_chg	db	0			; digits need a repaint
+m_heat_chg	db	0			; bar needs a repaint
+m_tup		db	0			; time is up
+m_arr		db	0			; the escape ship has been reached
+m_arrt		db	0			; arrival blink countdown
+m_firewait	db	0			; wait for FIRE release after time up
+m_dgt1		db	0			; DRAW_DIGIT2 scratch
+m_dgt2		db	0			; DRAW_DIGIT2 scratch
+m_dgt1e	db	0			; DRAW_DIGIT2 expanded bytes
+m_dgt2e	db	0
+m_dgt3e	db	0
+m_dgt4e	db	0
+m_skyoff	db	0,0,0			; last drawn sky offsets (3 bands)
+m_skynew	db	0,0,0			; new sky offsets
+m_sso		dw	0			; SS_PASS: old/new offset array
+m_ssm		db	0			; SS_PASS: 0 = erase, 1 = draw
+m_ssy		db	0			; SS_PASS scratch
+m_ssx		db	0
+m_ssc		db	0
+m_skyseed	db	$A5			; RND8 LFSR state (must be non zero)
+m_skb		db	0,0,0,0,0,0,0,0			; bases already placed in this band
+m_skcnt		db	0			; dots placed in this band
+m_skband	db	$FF			; band of the dots being placed
+m_skc		db	0			; candidate column
+m_skat		db	0			; placement attempt counter
+m_vf		db	0			; forward speed (1/1024 cell per frame)
+m_vo		db	0			; turn velocity
+m_vtgt		db	0			; target forward speed
+m_mfd		db	0			; MULFRAC scratch
+m_bot		db	0
+m_top		db	0			; the kerb's screen top row
+m_rrow		db	0			; first painted row of the kerb band
+m_page		db	0
+m_wid		db	0			; wall id of the current ray (ship = tall)
+m_tcb		db	0
+m_side		db	0
+m_stepx		db	0
+m_stepy		db	0
+m_dxlo		db	0
+m_dxhi		db	0
+m_dylo		db	0
+m_dyhi		db	0
+m_fx		db	0
+m_fy		db	0
+m_mx		db	0
+m_my		db	0
+m_ts1		db	0
+m_smsign	db	0
+m_smvh		db	0
+m_smp		db	0
+m_posx		dw	0
+m_posy		dw	0
+m_npos		dw	0
+m_ang		dw	0
+m_zoom		dw	0
+m_dx		dw	0
+m_dy		dw	0
+m_px		dw	0
+m_py		dw	0
+m_rayx		dw	0
+m_rayy		dw	0
+m_rayx1		dw	0
+m_rayy1		dw	0
+m_curx		dw	0
+m_cury		dw	0
+m_estepx	dw	0
+m_estepy	dw	0
+m_bstepx	dw	0
+m_bstepy	dw	0
+m_sx		dw	0
+m_sy		dw	0
+m_ddx		dw	0
+m_ddy		dw	0
+m_arx		dw	0
+m_ary		dw	0
+m_dist		dw	0
+m_vstep		dw	0
+m_mvx		dw	0
+m_mvy		dw	0
+m_ep		dw	0
+m_mfp		dw	0
+m_pp1		dw	0
+m_angc		dw	$FFFF			; angle of the last full CALC_VIEW
+							;   ($FFFF = invalid: the first call always
+							;   recomputes the whole projection)
+
+; --- score / highscore + loader environment ------------------------------
+score1		db	0
+score2		db	0
+score3		db	0
+temp_score	db	0,0,0
+scoreP		db	$30			; leading '0' of the printed score
+scoreSTR	db	0,0,0,0,0,0,0,0,0	; 8 digits + terminator
+IT_ORIG		db	0,0,0			; loader IT vector saved at MAIN
+LOADER_SP	dw	0			; loader stack pointer saved at MAIN
+fin_name	db	10,"FINALE.CAS"		; CAS file opened by the FINALE
+
+; ===========================================================================
+; generated assets (U1, page aligned) - work/gen_escape.py builds them
+; ===========================================================================
+				org	$5100
+				incbin	"3-map.bin"		; 32 x 16 serpentine (2 pages)
+				org	$5300
+				incbin	"3-sincos.bin"		; sine table
+				org	$5500
+				incbin	"3-vstep.bin"		; span -> texture v step
+				org	$5700
+				incbin	"3-recip.bin"		; 1/|ray|
+				org	$5B00
+				incbin	"3-sq.bin"		; quarter squares
+				org	$5F00
+				incbin	"3-hdiv.bin"		; distance -> wall height
+				org	$6300
+				incbin	"3-tex.bin"		; 5 plasma slots + the ship, x 2 variants
+				org	$6F00
+				incbin	"3-distlo.bin"		; road distance row table
+
+; ===========================================================================
+; FINALE CODE - lives in the free U1 gap between the distlo table ($6F00 +
+;   200 B) and the congratulations digi blob ($7100). U1 stays paged in under
+;   both PAGE_VID ($90) and PAGE_U2 ($B0), so this block can run across the
+;   paging switches. Size limit: 312 bytes.
+; ===========================================================================
+				org	$6FC8
+
+; ---------------------------------------------------------------------------
+; FINALE - win picture (5-win) + bonus music (iced aliens), then the loader
+;   main menu. Entered from REWARD on SPACE / ESC / FIRE when CHECK_FINALE
+;   allows it.
+;   The picture (15360 B expanded) and the tune (13803 B expanded) do not
+;   fit into this module, so FINALE.CAS is loaded at run time into U2
+;   ($8000, paging $70 like the loader) with the system CAS calls. Then:
+;     * the picture zx7 blob is copied to U3 $E000 and expanded to the VID,
+;     * the music zx7 blob is expanded from U2 to MUSIC_DATA (U3),
+;     * the BONUS envelope of the jukebox is loaded and the tune started.
+;   ESC / SPACE / FIRE stops the music and jumps to the HIGHSCORE screen,
+;   so the player sees the 3-game total; from there the normal flow goes on
+;   (SPACE -> description screen -> ESC -> loader menu).
+; ---------------------------------------------------------------------------
+finale:
+				di
+				call	SET_MUSIC_IT
+				xor	a
+				out	($00),a			; black border
+				call	CRTC_DISABLE
+				ld	a,2			; 16 color mode
+				out	($06),a
+				ld	(GR_MODE+1),a
+				; --- FINALE.CAS -> U2 $8000 ---
+				ld	a,PAGE_U2_LOAD
+				out	($02),a
+				ld	de,fin_name
+				rst	$30
+				db	$D3			; CAS_OPEN
+				or	a
+				jp	nz,fin_err
+				ld	a,16
+				ld	(fin_hcnt+1),a
+fin_hdr:
+				rst	$30
+				db	$D1			; CAS_CHIN x 16 (program header)
+				or	a
+				jp	nz,fin_err
+fin_hcnt		ld	a,16
+				dec	a
+				ld	(fin_hcnt+1),a
+				jp	nz,fin_hdr
+				ld	bc,FINALE_LEN
+				ld	de,$8000
+				rst	$30
+				db	$D2			; CAS_BKIN
+				or	a
+				jp	nz,fin_err
+				rst	$30
+				db	$D4			; CAS_CLOSE
+				; --- picture: zx7 blob to U3 $E000, then expand to the VID ---
+				ld	a,PAGE_U2
+				out	($02),a
+				ld	hl,$8000
+				ld	de,$E000
+				ld	bc,WIN_PIC_LEN
+				ldir
+				ld	a,PAGE_VID
+				out	($02),a
+				ld	hl,$E000
+				ld	de,$8000
+				call	ZX7_DECOMPRESS
+				; --- music: U2 blob -> MUSIC_DATA (U3) ---
+				ld	a,PAGE_U2
+				out	($02),a
+				ld	hl,$8000+WIN_PIC_LEN
+				ld	de,MUSIC_DATA
+				call	ZX7_DECOMPRESS
+				; --- BONUS envelope (identical to the jukebox BONUS track) ---
+				ld	hl,BONUS_REL_CH1
+				ld	(CH1_VOL_RELEASE+1),hl
+				ld	(CH1_VOL_RELEASE_CNT+1),hl
+				ld	hl,BONUS_REL_CH2
+				ld	(CH2_VOL_RELEASE+1),hl
+				ld	(CH2_VOL_RELEASE_CNT+1),hl
+				ld	hl,BONUS_REL_CH3
+				ld	(CH3_VOL_RELEASE+1),hl
+				ld	(CH3_VOL_RELEASE_CNT+1),hl
+				ld	a,BONUS_VOL_CH1
+				ld	(CH1_VOLUME+1),a
+				ld	(MOD_VOLUME1+1),a
+				ld	a,BONUS_VOL_CH2
+				ld	(CH2_VOLUME+1),a
+				ld	(MOD_VOLUME2+1),a
+				ld	a,BONUS_VOL_CH3
+				ld	(CH3_VOLUME+1),a
+				ld	(MOD_VOLUME3+1),a
+				ld	a,PAGE_VID
+				out	($02),a
+				call	CRTC_ENABLE
+				ei
+				call	START_MUSIC_MIXER
+fin_wait:
+				halt
+				; --- loop the tune at the jukebox BONUS loop point ($F5EB) ---
+				ld	hl,(MUSICPOS+1)
+				ld	a,h
+				cp	FIN_LOOP_HI
+				jp	c,fin_key
+				jp	nz,fin_rewind
+				ld	a,l
+				cp	FIN_LOOP_LO
+				jp	c,fin_key
+fin_rewind:
+				ld	hl,MUSIC_DATA-1
+				ld	(MUSICPOS+1),hl
+fin_key:
+				ld	a,7
+				out	($03),a
+				in	a,($58)
+				bit	3,a			; ESC?
+				jp	z,fin_done
+				bit	5,a			; SPACE?
+				jp	z,fin_done
+				ld	a,8
+				out	($03),a
+				in	a,($58)
+				bit	3,a			; FIRE?
+				jp	nz,fin_wait
+fin_done:
+				call	STOP_MUSIC_MIXER
+				xor	a			; mute
+				out	($04),a
+				out	($05),a
+				ld	a,$14			; the loader's per-note reload values
+				ld	(MOD_VOLUME1+1),a
+				ld	a,$0C
+				ld	(MOD_VOLUME2+1),a
+				ld	a,$10
+				ld	(MOD_VOLUME3+1),a
+				jp	fin_back
+fin_err:
+				rst	$30
+				db	$D4			; CAS_CLOSE (also after a failed open)
+fin_back:
+				ld	a,PAGE_VID		; the highscore screen needs the VID page
+				out	($02),a
+				jp	highscore		; show the 3-game total, not the menu
+
+; --- U1 zx7 blobs: congratulations digi + outro music ----------------------
+				org	$7100
+	zx_cong_digi	incbin	"1-8kHz_congratulationscaptain.bin.zx7"
+				org	$7A00
+	zx_outro	incbin	"1-Outro.sid.bin.zx7"
+
+; --- U2 zx7 blobs ($8000-$BFFF, visible under PAGE_U2) ---------------------
+				org	$8000
+	zx_warn3	incbin	"3-8khz_warning3.bin.zx7"
+	zx_go3_pic	incbin	"3-gameoverTVC_16c.zx7"
+	zx_go_digi	incbin	"1-8kHz_gameover.bin.zx7"
+	zx_cong_pic	incbin	"1-rewardTVC.bin.zx7"
+
+; ===========================================================================
+; FINALE DECISION - free U1 gap between the congratulations digi (ends at
+;   $797E) and the outro music blob ($7A00). U1 is always paged in.
+;
+;   The FINALE runs when ALL of these are true:
+;     * all three game spaces visited - PLASMOID 1 (HS_1) and PLASMOID 2
+;       (HS_2) must have a non-zero result; PLASMOID 3 is being played right
+;       now (this routine is only called from the REWARD screen);
+;     * total score >= FINALE_MIN_TOTAL (2000000). The escape awards
+;       FINALE_ARRIVE_SCORE (500000), so HS_1 + HS_2 must be >= 1500000.
+;   Returns with carry set = run the finale, clear = normal highscore.
+; ===========================================================================
+				org	$797F
+
+	CHECK_FINALE:
+				ld	a,(HS_1)		; PLASMOID 1 played?
+				ld	hl,HS_1+1
+				or	(hl)
+				inc	hl
+				or	(hl)
+				ret	z			; zero result: not visited
+				ld	a,(HS_2)		; PLASMOID 2 played?
+				ld	hl,HS_2+1
+				or	(hl)
+				inc	hl
+				or	(hl)
+				ret	z			; zero result: not visited
+				; --- score: HS_1 + HS_2 >= 1500000 ($16E360) ---
+				ld	hl,(HS_1)
+				ld	de,(HS_2)
+				add	hl,de
+				ld	a,(HS_1+2)
+				ld	b,a
+				ld	a,(HS_2+2)
+				adc	a,b			; A:HL = HS_1 + HS_2
+				jp	c,CF_YES		; 24-bit overflow: far above the limit
+				ld	de,FINALE_NEED_LO
+				or	a			; clear carry
+				sbc	hl,de
+				sbc	a,FINALE_NEED_HI
+				jp	c,CF_NO		; below the limit
+	CF_YES:
+				scf
+				ret
+	CF_NO:
+				or	a
+				ret
+

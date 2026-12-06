@@ -1,0 +1,2008 @@
+;==============================================================================================
+; BASIC HEADER
+;==============================================================================================			
+				org	6639			; TVC programok kezdőcíme
+                                ;{BASIC Header
+				db	$0F,$0A,$0,$DD		; "10 PRINT" - basic token
+				db	' USR'			; " USR"
+				db	$96			; "("
+				db	'6659'			; "6659"
+				db	$95,$FF			; ")"                         
+				db	0,0,0,0,0		; így 20 byte a BASIC header, a kód pedig 6659-nél ($1A03) kezdődik
+                                ;}
+				jp	MAIN			; <- 6659 ($1A03) memóriacím (a BASIC header ezt hívja meg a "10 PRINT USR(6659)" utasítással)
+				
+;==============================================================================================
+; PERMANENT MEMORY AREA COMMON/SHARED DATA & CODE				
+;==============================================================================================
+	BPM			equ	520			; <- set the Beat per Minutes (BPM) HERE (default: 884)				
+	MASTER_VOLUME_CH1	equ	$14			; can be: $14,$10,$0C,$08,$04,$00			
+	MASTER_VOLUME_CH2	equ	$0C			; can be: $14,$10,$0C,$08,$04,$00			
+	MASTER_VOLUME_CH3	equ	$10			; can be: $14,$10,$0C,$08,$04,$00
+				
+	ADSR_CH_01		equ	$16
+	ADSR_CH_02		equ	$0
+	ADSR_CH_03		equ	$16
+	ADSR_CH_03_2		equ	$150
+	DURATION_IRQ_CONST	equ	6
+	BPM_DIVIDER		equ	8491/DURATION_IRQ_CONST*10
+				
+	MUSIC_DATA		equ	$C000
+				
+; SHARED HI-SCORE SLOTS - in the tail of the $0100-$0740 unused character
+; table area; PLASMOID 1 / 2 / 3 write here, cleared at program start
+	HS_3			equ	$0737			; PLASMOID 3 result (24-bit, LSB first)
+	HS_1			equ	$073A			; PLASMOID 1 game result (24-bit, LSB first)
+	HS_2			equ	$073D			; PLASMOID 2 game result (24-bit, LSB first)
+				
+;******************************************************************
+; INTERRUPT HANDLER 
+; Execution time: 280 cycle 
+; Interrupt Frequency: ~ 8491.847826086956 Hz
+; CPU load by sound generator: ~ 77%
+;
+; EXX IX = channel 1 phase accumulator 
+; EXX IY = channel 2 phase accumulator 
+; EXX HL = channel 3 phase accumulator 
+;
+; EXX BC = local variable for calculation 
+; EXX DE = local variable for mixing
+;******************************************************************                                         
+	IT_HANDLER		ex	af,af'
+				exx
+				out	(7),a			;   	ack interrupt
+				
+; alter phase accumulator counter for channel 1
+	PAC1			ld	BC,$0000
+				add	IX,BC			; 	IX = IX + phase accumulator freq const
+				
+; alter phase accumulator counter for channel 2
+	PAC2			ld	BC,$0000
+				add	IY,BC			; 	IY = IY + phase accumulator freq const
+				
+; alter phase accumulator counter for channel 3
+	PAC3			ld	BC,$0000
+				add	HL,BC			; 	HL = HL + phase accumulator freq const
+				
+; set mixed value for channel 1 based on pac1 msb				
+				ld	C,80h
+				ld	A,IXH
+				cp	C			; 	check highest bit of PAC1
+				sbc	A,A
+	CH1_VOLUME		and	MASTER_VOLUME_CH1	; $1C for 2 ch, $14 for 3 ch (can be: $14,$10,$0C,$08,$04,$00)			
+				
+				ld	B,A			;     	STORE CH1
+				
+; set mixed value for channel 2 based on pac2 msb				
+				ld	A,IYH
+				cp	C			; 	check highest bit of PAC2
+				sbc	A,A
+	CH2_VOLUME		and	MASTER_VOLUME_CH2
+				add	A,B			; 	MIX CH1 + CH2
+				ld	B,A			;     	STORE CH1 + CH2         
+				
+; set mixed value for channel 3 based on pac3 msb				
+				ld	A,H
+				cp	C			; 	check highest bit of PAC3
+				sbc	A,A
+	CH3_VOLUME		and	MASTER_VOLUME_CH3
+				add	A,B			; 	MIX CH1 + CH2 + CH3
+				
+				and	60
+	GR_MODE			or	2			; 	must have 1 in 4 color graphics mode (2 for 16 color mode)
+				out	(6),A			;	write to sound port
+				
+	DURATION_COUNTER	ld	A,DURATION_IRQ_CONST	; 06h -> 1 ms, 55h -> 10 ms
+				dec	A
+				ld	(DURATION_COUNTER+1),A
+				jp	Z,MUSIC_PROCESSOR	; music processor is part of interrupt
+				
+				exx
+				ex	AF,af'
+				ei
+				ret
+				
+;--------------------------------------------------------------------------------------------------------------------------------------                                                                      
+	MUSIC_PROCESSOR		ld	A,DURATION_IRQ_CONST	; reset duration counter (06h -> 1 ms, 55h -> 10 ms)
+				ld	(DURATION_COUNTER+1),A
+;--------------------------------------------------------------------------------------------------------------------------------------                                                                      
+				exx
+				ex	AF,af'
+				ei				; interrupt is enabled but not finished. running on (the next interrupt) is not a problem
+				push	AF			; running in the interrupt -> normal registers are need to be saved
+				push	BC
+				push	DE
+				push	HL
+				
+; Handling ADSR for channels (only volume release)				
+	CH1_VOL_RELEASE_CNT	ld	bc,ADSR_CH_01
+				dec	bc
+				ld	(CH1_VOL_RELEASE_CNT+1),bc
+				ld	a,b
+				or	c
+				jp	nz,CH2_VOL_RELEASE_CNT
+	CH1_VOL_RELEASE		ld	bc,ADSR_CH_01		; reset counter
+				ld	(CH1_VOL_RELEASE_CNT+1),bc
+				ld	a,(CH1_VOLUME+1)
+				sub	4			; decrease volume from 14h to 00h in 5 steps
+				jp	c,CH2_VOL_RELEASE_CNT
+				ld	(CH1_VOLUME+1),a
+				
+	CH2_VOL_RELEASE_CNT	ld	bc,ADSR_CH_02
+				dec	bc
+				ld	(CH2_VOL_RELEASE_CNT+1),bc
+				ld	a,b
+				or	c
+				jp	nz,CH3_VOL_RELEASE_CNT
+	CH2_VOL_RELEASE		ld	bc,ADSR_CH_02		; reset counter
+				ld	(CH2_VOL_RELEASE_CNT+1),bc
+				ld	a,(CH2_VOLUME+1)
+				sub	4			; decrease volume from 14h to 00h in 5 steps
+				jp	c,CH3_VOL_RELEASE_CNT
+				ld	(CH2_VOLUME+1),a
+				
+	CH3_VOL_RELEASE_CNT	ld	bc,ADSR_CH_03
+				dec	bc
+				ld	(CH3_VOL_RELEASE_CNT+1),bc
+				ld	a,b
+				or	c
+				jp	nz,BPM_COUNTER
+	CH3_VOL_RELEASE		ld	bc,ADSR_CH_03		; reset counter
+				ld	(CH3_VOL_RELEASE_CNT+1),bc
+				ld	a,(CH3_VOLUME+1)
+				sub	4			; decrease volume from 14h to 00h in 5 steps
+				jp	c,BPM_COUNTER
+				ld	(CH3_VOLUME+1),a
+				
+; process BPM counter				
+	BPM_COUNTER		ld	a,BPM_DIVIDER/BPM
+				dec	a
+				ld	(BPM_COUNTER+1),A
+				jp	NZ,END_INT
+				ld	A,BPM_DIVIDER/BPM	; reset BPM divider (IRQfreq/BPM_DIVIDER)/BPM
+				ld	(BPM_COUNTER+1),A
+				
+; parse record							
+	MUSICPOS		ld	HL,MUSIC_DATA-1
+				ld	d,MUS_TBL_HI		; high address of sound frequency constant lookup table
+	MP_CH1			inc	hl
+				ld	a,(hl)			; load first byte of music record
+; check control codes for channel 1
+				cp	LOOP			; first byte can be LOOP control
+				jp	nz,MP_SKIP
+	MUSIC_RESTART		ld	HL,MUSIC_DATA-1		; reset music data pointer
+				ld	(MUSICPOS+1),HL
+				jp	MP_CH1			; restart parsing
+				
+	MP_SKIP			cp	SKIP
+				jp	z,MP_CH2		; SKIP -> skip channel 1
+				cp	FRQINC00
+				jp	c,MP_CH1_NEXT1
+				cp	FRQINC0F + 1
+				jp	nc,MP_CH1_NEXT1
+; INCFREQ0x -> increment frequency
+				sub	FRQINC00		; A = freq delta / 16
+				rlca
+				push	hl
+				ld	hl,(PAC1+1)
+				ld	b,0
+				ld	c,a
+				add	hl,bc
+				ld	(PAC1+1),hl
+				pop	hl
+				jp	MP_CH2
+	MP_CH1_NEXT1		cp	FRQDEC00
+				jp	c,MP_CH1_NEXT2
+				cp	FRQDEC0F + 1
+				jp	nc,MP_CH1_NEXT2
+; DECFREQ0x -> decrement frequency
+				sub	FRQDEC00		; A = freq delta / 16
+				rlca
+				push	hl
+				ld	hl,(PAC1+1)
+				ld	b,0
+				ld	c,a
+				or	a			; clear CY
+				sbc	hl,bc
+				ld	(PAC1+1),hl
+				pop	hl
+				jp	MP_CH2
+	MP_CH1_NEXT2		call	CHECK_RELEASE_CONTROL
+				jp	nz,MP_CH1_NEXT3
+				;ld	(CH1_VOL_RELEASE+1),bc
+				jp	MP_CH1
+; handle normal musical note on CH1
+	MP_CH1_NEXT3		ld	e,a
+				sla	e			; low address of sound frequency constant lookup table = control code * 2
+				ld	a,(de)			; load frequ constant for CH1
+				inc	de
+				ld	c,a
+				ld	a,(de)
+				ld	b,a
+				ld	(PAC1+1),BC		; put into CH1 freq constant in irq handler    
+				ld	a,MASTER_VOLUME_CH1	; new sound -> new volume
+				ld	(CH1_VOLUME+1),a
+				ld	bc,(CH1_VOL_RELEASE+1)
+				ld	(CH1_VOL_RELEASE_CNT+1),bc
+				
+	MP_CH2			inc	hl
+				ld	a,(hl)
+; check control codes for channel 2
+				cp	SKIP
+				jp	z,MP_CH3		; SKIP -> skip channel 2
+				cp	FRQINC00
+				jp	c,MP_CH2_NEXT1
+				cp	FRQINC0F + 1
+				jp	nc,MP_CH2_NEXT1
+; INCFREQ0x -> increment frequency
+				sub	FRQINC00		; A = freq delta / 16
+				rlca
+				push	hl
+				ld	hl,(PAC2+1)
+				ld	b,0
+				ld	c,a
+				add	hl,bc
+				ld	(PAC2+1),hl
+				pop	hl
+				jp	MP_CH3
+	MP_CH2_NEXT1		cp	FRQDEC00
+				jp	c,MP_CH2_NEXT2
+				cp	FRQDEC0F + 1
+				jp	nc,MP_CH2_NEXT2
+; DECFREQ0x -> decrement frequency
+				sub	FRQDEC00		; A = freq delta / 16
+				rlca
+				push	hl
+				ld	hl,(PAC2+1)
+				ld	b,0
+				ld	c,a
+				or	a			; clear CY
+				sbc	hl,bc
+				ld	(PAC2+1),hl
+				pop	hl
+				jp	MP_CH3
+	MP_CH2_NEXT2		call	CHECK_RELEASE_CONTROL
+				jp	nz,MP_CH2_NEXT3
+				;ld	(CH2_VOL_RELEASE+1),bc
+				jp	MP_CH2
+; handle normal musical note on CH2
+	MP_CH2_NEXT3		ld	e,a
+				sla	e			; low address of sound frequency constant lookup table
+				ld	a,(de)			; load frequ constant for CH2
+				inc	de
+				ld	c,a
+				ld	a,(de)
+				ld	b,a
+				ld	(PAC2+1),BC		; put into CH2 freq constant in irq handler     
+	MOD_VOLUME2		ld	a,MASTER_VOLUME_CH2	; new sound -> new volume
+				ld	(CH2_VOLUME+1),a
+				ld	bc,(CH2_VOL_RELEASE+1)
+				ld	(CH2_VOL_RELEASE_CNT+1),bc
+				
+	MP_CH3			inc	hl
+				ld	a,(hl)
+; check control codes for channel 3
+				cp	SKIP
+				jp	z,MP_END		; SKIP -> skip channel 3
+				cp	FRQINC00
+				jp	c,MP_CH3_NEXT1
+				cp	FRQINC0F + 1
+				jp	nc,MP_CH3_NEXT1
+; INCFREQ0x -> increment frequency
+				sub	FRQINC00		; A = freq delta / 16
+				rlca
+				push	hl
+				ld	hl,(PAC3+1)
+				ld	b,0
+				ld	c,a
+				add	hl,bc
+				ld	(PAC3+1),hl
+				pop	hl
+				jp	MP_END
+	MP_CH3_NEXT1		cp	FRQDEC00
+				jp	c,MP_CH3_NEXT2
+				cp	FRQDEC0F + 1
+				jp	nc,MP_CH3_NEXT2
+; DECFREQ0x -> decrement frequency
+				sub	FRQDEC00		; A = freq delta / 16
+				rlca
+				push	hl
+				ld	hl,(PAC3+1)
+				ld	b,0
+				ld	c,a
+				or	a			; clear CY
+				sbc	hl,bc
+				ld	(PAC3+1),hl
+				pop	hl
+				jp	MP_END
+	MP_CH3_NEXT2		call	CHECK_RELEASE_CONTROL
+				jp	nz,MP_CH3_NEXT3
+				;ld	(CH3_VOL_RELEASE+1),bc
+				jp	MP_CH3
+; handle normal musical note on CH3
+	MP_CH3_NEXT3		ld	e,a
+				sla	e			; low address of sound frequency constant lookup table
+				ld	a,(de)			; load frequ constant for CH3
+				inc	de
+				ld	c,a
+				ld	a,(de)
+				ld	b,a
+				ld	(PAC3+1),BC		; put into CH3 freq constant in irq handler    				
+	MOD_VOLUME3		ld	a,MASTER_VOLUME_CH3	; new sound -> new volume
+				ld	(CH3_VOLUME+1),a
+				ld	bc,(CH3_VOL_RELEASE+1)
+				ld	(CH3_VOL_RELEASE_CNT+1),bc
+				
+	MP_END			ld	(MUSICPOS+1),HL
+	END_INT			pop	HL
+				pop	DE
+				pop	BC
+				pop	AF
+				ret
+;--------------------------------------------------------------------------------------------------------------------------------------                                   
+; check and set release control code
+; INPUT: 	A = control code to be look up
+; OUTPUT: 	BC = VOL RELEASE COUNTER if RELEASE00..RELEASE0F code is found
+; 		Z = 1 if found
+;--------------------------------------------------------------------------------------------------------------------------------------                                   
+	CHECK_RELEASE_CONTROL	cp	ADSR00
+				jp	nz,MP_CH1_NEXT21
+				ld	bc,2			; ~ 7ms
+				ret
+	MP_CH1_NEXT21		cp	ADSR01
+				jp	nz,MP_CH1_NEXT22
+				ld	bc,7			; ~ 24ms
+				ret
+	MP_CH1_NEXT22		cp	ADSR02
+				jp	nz,MP_CH1_NEXT23
+				ld	bc,14			; ~ 49ms
+				ret
+	MP_CH1_NEXT23		cp	ADSR03
+				jp	nz,MP_CH1_NEXT24
+				ld	bc,21			; ~ 74ms
+				ret
+	MP_CH1_NEXT24		cp	ADSR04
+				jp	nz,MP_CH1_NEXT25
+				ld	bc,33			; ~ 116ms
+				ret
+	MP_CH1_NEXT25		cp	ADSR05
+				jp	nz,MP_CH1_NEXT26
+				ld	bc,48			; ~ 169ms
+				ret
+	MP_CH1_NEXT26		cp	ADSR06
+				jp	nz,MP_CH1_NEXT27
+				ld	bc,58			; ~ 204ms
+				ret
+	MP_CH1_NEXT27		cp	ADSR07
+				jp	nz,MP_CH1_NEXT28
+				ld	bc,68			; ~ 240ms
+				ret
+	MP_CH1_NEXT28		cp	ADSR08
+				jp	nz,MP_CH1_NEXT29
+				ld	bc,85			; ~ 300ms
+				ret
+	MP_CH1_NEXT29		cp	ADSR09
+				jp	nz,MP_CH1_NEXT2A
+				ld	bc,213			; ~ 752ms
+				ret
+	MP_CH1_NEXT2A		cp	ADSR0A
+				jp	nz,MP_CH1_NEXT2B
+				ld	bc,425			; ~ 1501ms
+				ret
+	MP_CH1_NEXT2B		cp	ADSR0B
+				jp	nz,MP_CH1_NEXT2C
+				ld	bc,680			; ~ 2402ms
+				ret
+	MP_CH1_NEXT2C		cp	ADSR0C
+				jp	nz,MP_CH1_NEXT2D
+				ld	bc,850			; ~ 3002ms
+				ret
+	MP_CH1_NEXT2D		cp	ADSR0D
+				jp	nz,MP_CH1_NEXT2E
+				ld	bc,2548			; ~ 9001ms
+				ret
+	MP_CH1_NEXT2E		cp	ADSR0E
+				jp	nz,MP_CH1_NEXT2F
+				ld	bc,4246			; ~ 15000ms
+				ret
+	MP_CH1_NEXT2F		cp	ADSR0F
+				ret	nz
+				ld	bc,6794			; ~ 24001ms
+				ret
+				
+;******************************************************************
+; INIT MUSIC MIXER INTERRUPT HANDLER
+;******************************************************************
+	IT_HANDLER_1		db	00h
+	IT_HANDLER_2		dw	0000h
+				
+	START_MUSIC_MIXER	di
+				ld	A,BPM_DIVIDER/BPM
+				ld	(BPM_COUNTER+1),A
+				ld	A,DURATION_IRQ_CONST
+				ld	(DURATION_COUNTER+1),A
+				ld	HL,MUSIC_DATA-1		; -1 is needed because parsing is started with inc hl
+				ld	(MUSICPOS+1),HL
+				ld	(MUSIC_RESTART+1),HL
+				ld	A,10			; disable CRTC CURSOR IT
+				out	(112),A
+				ld	A,35
+				out	(113),A
+				ld	A,$E9			; Sound IT counter divider LO
+				out	(4),A			; (4096 - 23 = 4073 = $0FE9)
+				ld	A,32+$0F		; Sound IT enabled, sound is OFF + divider HI
+				out	(5),A			; IT frequency = Fsys / 16 / 23 = ~ 8491 Hz
+				ld	A,(0038h)		; SAVE IT HANDLER
+				ld	(IT_HANDLER_1),A
+				ld	HL,(0039h)
+				ld	(IT_HANDLER_2),HL
+				ld	A,0C3h			; @038h -> JP Address_of_IT_HANDLER
+				ld	(0038h),A
+				ld	HL,IT_HANDLER
+				ld	(0039H),HL
+				ei				; enable interrupt
+				ret
+				
+;******************************************************************
+; RESTORE INTERRUPT HANDLER
+;******************************************************************
+	STOP_MUSIC_MIXER	di
+				ld	A,10			; restore the original interrupt
+				out	(112),A
+				ld	A,3
+				out	(113),A			; CURSOR IT enabled
+				xor	A
+				out	(4),A
+				out	(5),A			; Sound IT disabled, Sound is OFF
+				ld	A,(IT_HANDLER_1)	; RESTORE IT HANDLER
+				ld	(0038h),A
+				ld	HL,(IT_HANDLER_2)
+				ld	(0039h),HL
+				ld	hl,0
+				ld	(PAC1+1),hl
+				ld	(PAC2+1),hl
+				ld	(PAC3+1),hl
+				ret
+				
+	MUS_TBL_HI		equ	$1D
+				org	$1D00
+; Freq divider table for musical sounds 5008Hz IRQ
+	SOUND_TABLE		dw	0			; 0.00 Hz
+				dw	252			; 32.7 Hz
+				dw	267			; 34.65 Hz
+				dw	283			; 36.71 Hz
+				dw	300			; 38.89 Hz
+				dw	318			; 41.2 Hz
+				dw	337			; 43.65 Hz
+				dw	357			; 46.25 Hz
+				dw	378			; 49 Hz
+				dw	401			; 51.91 Hz
+				dw	424			; 55 Hz
+				dw	450			; 58.27 Hz
+				dw	476			; 61.74 Hz
+				dw	505			; 65.41 Hz
+				dw	535			; 69.3 Hz
+				dw	567			; 73.42 Hz
+				dw	600			; 77.78 Hz
+				dw	636			; 82.41 Hz
+				dw	674			; 87.31 Hz
+				dw	714			; 92.5 Hz
+				dw	756			; 98 Hz
+				dw	801			; 103.83 Hz
+				dw	849			; 110 Hz
+				dw	899			; 116.54 Hz
+				dw	953			; 123.47 Hz
+				dw	1010			; 130.81 Hz
+				dw	1070			; 138.59 Hz
+				dw	1133			; 146.83 Hz
+				dw	1201			; 155.56 Hz
+				dw	1272			; 164.81 Hz
+				dw	1348			; 174.61 Hz
+				dw	1428			; 185 Hz
+				dw	1513			; 196 Hz
+				dw	1603			; 207.65 Hz
+				dw	1698			; 220 Hz
+				dw	1799			; 233.08 Hz
+				dw	1906			; 246.94 Hz
+				dw	2019			; 261.63 Hz
+				dw	2139			; 277.18 Hz
+				dw	2266			; 293.66 Hz
+				dw	2401			; 311.13 Hz
+				dw	2544			; 329.63 Hz
+				dw	2695			; 349.23 Hz
+				dw	2855			; 369.99 Hz
+				dw	3025			; 392 Hz
+				dw	3205			; 415.3 Hz
+				dw	3396			; 440 Hz
+				dw	3598			; 466.16 Hz
+				dw	3812			; 493.88 Hz
+				dw	4038			; 523.25 Hz
+				dw	4278			; 554.37 Hz
+				dw	4533			; 587.33 Hz
+				dw	4802			; 622.25 Hz
+				dw	5088			; 659.25 Hz
+				dw	5390			; 698.46 Hz
+				dw	5711			; 739.99 Hz
+				dw	6050			; 783.99 Hz
+				dw	6410			; 830.61 Hz
+				dw	6791			; 880 Hz
+				dw	7195			; 932.33 Hz
+				dw	7623			; 987.77 Hz
+				dw	8076			; 1046.5 Hz
+				dw	8557			; 1108.73 Hz
+				dw	9065			; 1174.66 Hz
+				dw	9605			; 1244.51 Hz
+				dw	10176			; 1318.51 Hz
+				dw	10781			; 1396.91 Hz
+				dw	11422			; 1479.98 Hz
+				dw	12101			; 1567.98 Hz
+				dw	12820			; 1661.22 Hz
+				dw	13583			; 1760 Hz
+				dw	14391			; 1864.66 Hz
+				dw	15246			; 1975.53 Hz
+				dw	16153			; 2093 Hz
+				dw	17113			; 2217.46 Hz
+				dw	18131			; 2349.32 Hz
+				dw	19209			; 2489.02 Hz
+				dw	20351			; 2637.02 Hz
+				dw	21561			; 2793.83 Hz
+				dw	22844			; 2959.96 Hz
+				dw	24202			; 3135.96 Hz
+				dw	25641			; 3322.44 Hz
+				dw	27166			; 3520 Hz
+				dw	28781			; 3729.31 Hz
+				dw	30492			; 3951.07 Hz
+				dw	32306			; 4186.01 Hz
+				dw	0			; 0 Hz
+				
+;--------------------------------------------------------------------------------------------------------------------------------------                                   
+; E_RANDOM
+	e_rnd_seed:		db	0
+	e_random:		ld	a,r
+				ld	d,a
+				ld	a,(e_rnd_seed)
+				add	a,d
+				add	a,17
+				rrca
+				ld	(e_rnd_seed),a
+				ret
+;--------------------------------------------------------------------------------------------------------------------------------------                                   
+; CRTC routines
+				
+	CRTC_DISABLE		ld	A,1			; CRTC disable screen
+				out	(112),A
+				ld	A,0
+				out	(113),A
+				ret
+				
+	CRTC_ENABLE		ld	A,1			; CRTC enable screen
+				out	(112),A
+				ld	A,64
+				out	(113),A
+				ret
+				
+; Clear Screen (fill entire screen with 0)
+				
+	CLS			ld	hl,$8000
+				ld	bc,$3FFF
+				ld	d,0
+	cls_loop		ld	(hl),d
+				inc	hl
+				dec	bc
+				ld	a,b
+				or	c
+				jp	nz,cls_loop
+				ret
+				
+;******************************************************************
+; Draw characters
+; precondition: VID page is at $8000 
+;******************************************************************	
+	SCREEN_WIDTH		equ	64			; képernyő szélessége bájtokban
+	SCREEN_HEIGHT		equ	240
+	END_OF_TEXT		equ	255			; ez a kód jelzi a szöveg végét
+	CHAR_SET_IMAGE_WIDTH	equ	192			; karakterkészlet image szélessége bájtokban
+	CHAR_SET_IMAGE_HEIGHT	equ	10			; karakterkészlet image magassága pixelekben			
+				
+	CHAR_HEIGHT		db	0
+				
+	VRAM_POSITION		dw	$8000
+				
+	RST30DB3		dec	b			; can be called replacing rst $30 with db $3
+				sla	b			; x2 for 4 color mode
+				dec	c			; see TVC ROM manual page 176
+				ld	a,c
+				add	a,a
+				add	a,a
+				add	a,c
+				add	a,a
+				ld	h,a
+				xor	a
+				srl	h
+				rra
+				scf
+				rr	h
+				rra
+				or	b
+				ld	l,a			; HL = $8000 + (sor * 10) * 64 + oszlop
+				ld	(VRAM_POSITION),hl
+				ret
+				
+	RST30DB2		ld	(WRITE_TEXT+1),de	; can be called replacing rst $30 with db $2
+				ld	de,(VRAM_POSITION)
+				
+				;{ ---------- WRITE_TEXT
+				; from TVC lemezújság tech demo - (c) Bertók Zsolt, BerySoft - 2023
+                              	; szöveg kiírása saját karakterkészlettel
+                              	; paraméterek: 	DE -> képernyő (VRAM) pozíció; 
+				; 		(WRITE_TEXT+1) <- a szöveg címe
+				; hasznája AF, BC, DE, HL
+	WRITE_TEXT		ld	A,(0)			; A = a szöveg karaktere
+				or	A			; A == 0?
+				ret	z			; Ha A = 0, akkor ez a sor vége, visszatérünk a hívóhoz
+				cp	END_OF_TEXT		; A = END_OF_TEXT?
+				ret	z			; Ha A = END_OF_TEXT, akkor ez a szöveg vége, visszatérünk a hívóhoz
+				ld	HL,CHAR_SET		; HL -> CHAR_SET image
+				;{ karakter típusának elemzése
+				cp	32			; a karakter alacsonyabb kódú, mint a szóköz?
+				jp	c,WRITE_TEXT_SKIP_CHAR	; ha igen, akkor nem írjuk ki
+				cp	58			; kisebb, mint a 9 utáni karakter?
+				jp	c,WRITE_TEXT_SPACE_TO_9	; ha igen, akkor szóköztől és 9 közötti karakter
+				cp	"["			; Z vagy kisebb karakter
+				jp	c,WRITE_TEXT_A_Z	; ha igen, akkor kiírjuk
+				cp	123			; kisebb, mint a "z" utáni karakter?
+				jp	c,WRITE_TEXT_SMALL_A_Z	; ha igen, akkor kiírjuk
+				cp	144			; 144 az "á" betű kódja
+				jp	nc,WT_SMALL_ACCENTED_A_Z; ha A >= 144, akkor ugrás a kis ékezetes betűk kiírására
+				;}
+                              	;{ nagy ékezetes karakterek - Á,É,Í,Ó,Ö,Ő,Ú,Ü,Ű				
+				cp	137			; 137 az "Ű" betű utáni karakter kódja
+				jp	nc,WRITE_TEXT_SKIP_CHAR	; ha A >= 137, akkor nem írjuk ki a karaktert
+				ld	BC,(16+10+26+26)*2	; a SPACE-"/","0"-"9","A"-"Z","a"-"z" karaktereket átlépjük
+				add	HL,BC			; HL az "Á" betű képdarabjára mutat			
+				push	af
+				ld	a,CHAR_SET_IMAGE_HEIGHT-2; ennyi pixel magas egy karakter (nagy ékezetes betűknél az utolsó 2 sor üres)
+				ld	(CHAR_HEIGHT),a
+				pop	af
+				sub	128			; a kiírandó karakter kódjából kivonjuk az "Á" betű kódját
+				jp	Z,WRITE_TEXT_CHAR	; ha nulla a végeredmény, akkor ez egy "Á" betű, mivel éppen arra mutat HL, ugrás a kiírására
+				jp	WT_SET_CHAR_ADDR	; ha nem, akkor kiszámoljuk az aktuális ékezetes karakter kezdő címét a CHARSET-ben     
+				;}
+				;{ kis ékezetes karakterek - á,é,í,ó,ö,ő,ú,ü,ű
+	WT_SMALL_ACCENTED_A_Z	cp	153			; 153 az "ű" betű utáni karakter kódja
+				jp	nc,WRITE_TEXT_SKIP_CHAR	; ha A >= 153, akkor nem írjuk ki a karaktert
+				ld	BC,(16+10+26+26+9)*2	; a SPACE-'/","0"-"9","A"-"Z","a"-"z","Á"-"Ű" karaktereket átlépjük
+				add	HL,BC			; HL az "á" betű képdarabjára mutat
+				push	af
+				ld	a,CHAR_SET_IMAGE_HEIGHT-2; ennyi pixel magas egy karakter (kis ékezetes betűknél az utolsó 2 sor üres)
+				ld	(CHAR_HEIGHT),a
+				pop	af
+				sub	144			; a kiírandó karakter kódjából kivonjuk az "á" betű kódját
+				jp	Z,WRITE_TEXT_CHAR	; ha nulla a végeredmény, akkor ez egy "á" betű, mivel éppen arra mutat HL, ugrás a kiírására
+				jp	WT_SET_CHAR_ADDR	; ha nem, akkor kiszámoljuk az aktuális ékezetes karakter kezdő címét a CHARSET-ben
+				;}
+				;{ SPACE-"/" + "0"-"9"
+	WRITE_TEXT_SPACE_TO_9	push	af
+				ld	a,CHAR_SET_IMAGE_HEIGHT-1; ennyi pixel magas egy karakter (szóköztől a nagy "9"-ig az utolsó 1 sor üres)
+				ld	(CHAR_HEIGHT),a
+				pop	af
+				sub	32			; a kiírandó karakter kódjából kivonjuk a szóköz kódját
+				jp	Z,WRITE_TEXT_CHAR	; ha nulla a végeredmény, akkor ez egy "a", mivel éppen arra mutat HL, ugrás a kiírására
+				jp	WT_SET_CHAR_ADDR	; ha nem nulla, akkor ugrás a karakter kezdőcímének kiszámolására
+				;}				
+				;{ A-Z-ig karakterek
+	WRITE_TEXT_A_Z		cp	"A"			; "A" betűnél kisebb kód?
+				jp	c,WRITE_TEXT_SKIP_CHAR	; ha igen, akkor nem írjuk ki a karaktert
+				ld	BC,(16+10)*2		; a SPACE-'/","0"-"9" karaktereket átlépjük
+				add	HL,BC			; HL az "á" betű képdarabjára mutat
+				push	af
+				ld	a,CHAR_SET_IMAGE_HEIGHT-1; ennyi pixel magas egy karakter (az utolsó 1 sor üres)
+				ld	(CHAR_HEIGHT),a
+				pop	af
+				sub	"A"			; a kiírandó karakter kódjából kivonjuk az "A" betű kódját
+				jp	Z,WRITE_TEXT_CHAR	; ha nulla a végeredmény, akkor ez egy "A" betű, mivel éppen arra mutat HL, ugrás a kiírására
+				jp	WT_SET_CHAR_ADDR	; ha nem nulla, akkor ugrás a karakter kezdőcímének kiszámolására
+				;}
+				;{ kis a-z karakterek
+	WRITE_TEXT_SMALL_A_Z	ld	BC,(16+10+26)*2		; a SPACE-"/","0"-"9","A"-"Z" karaktereket átlépjük
+				add	HL,BC			; HL -> "a"
+				push	af
+				ld	a,CHAR_SET_IMAGE_HEIGHT	; ennyi pixel magas egy karakter (p, q, y teljesen leér a 10. sorig)
+				ld	(CHAR_HEIGHT),a
+				pop	af
+				sub	"a"			; a kiírandó karakter kódjából kivonjuk az "a" kódját
+				jp	Z,WRITE_TEXT_CHAR	; ha nulla a végeredmény, akkor ez egy "a", mivel éppen arra mutat HL, ugrás a kiírására				
+				;}
+				;{ a karakter kezdőcímének kiszámolása a karakterkészlet image-ben
+	WT_SET_CHAR_ADDR	add	A,A			; A = A * 2 -> 1 karakter 2 byte
+				ld	C,A
+				ld	B,0			; BC = A * 2
+				add	HL,BC			; HL a karakter első sorának első byte-jára mutat a karakterkészlet image-ben
+				;}
+                              	;{ egy karakter kiírása (DE: képernyő (VRAM) pozíció; HL: karakter image cím; C: karakter magasság pixelben)
+	WRITE_TEXT_CHAR		push	DE			; karakter képernyő (VIDEORAM) pozíciójának elrakása a STACK-re                              
+				ld	A,(CHAR_HEIGHT)		; ennyi pixel magas egy karakter
+	WRITE_TEXT_CHAR_LOOP	ld	BC,CHAR_SET_IMAGE_WIDTH	; ennyi byte széles a karakterkészletett tartalmazó image
+				push	af
+				ld	a,(hl)			; LDI
+	color_and_value_1	nop
+				nop
+				nop
+				nop
+				nop
+				nop
+				ld	(de),a
+				inc	de
+				inc	hl
+				dec	bc
+				ld	a,(hl)			; LDI
+	color_and_value_2	nop
+				nop
+				nop
+				nop
+				nop
+				nop
+				ld	(de),a
+				inc	de
+				inc	hl
+				dec	bc
+				pop	af
+				add	HL,BC			; HL -> következő sor a karakterkészletben
+				ex	DE,HL
+				ld	BC,SCREEN_WIDTH-2	; következő sorig ennyit kell lépni a képernyőn (a -2 a kirakott karakter egy sora)
+				add	HL,BC
+				res	6,H			; Ha a 6. bit 1, akkor 48K fölé ért a címzés, ezért azt töröljük, így mindig 32K-48K között lesz HL értéke
+				;set	7,H			; Beállítjuk a 7. bitet, hogy HL értéke ne kerülhessen 32K alá a csökkentés következtében, így nem megy a VIDEORAM alá a címzés
+				ex	DE,HL			; DE: a következő sorra mutat a képernyőn
+				dec	A			; kirakandó sorok csökkentése
+				jp	NZ,WRITE_TEXT_CHAR_LOOP	; ha nem nulla, akkor ugrás a folytatásra                              
+				pop	DE			; a most kirakott karakter képernyő (VRAM) pozíciójának előszedése a STACK-ről
+				;}
+                              	;{ a szöveg következő karakterére lépés
+	WRITE_TEXT_NEXT_CHAR	inc	DE			; egy karakternyi (2 byte)
+				inc	DE			; hely átlépése a képernyőn
+	WRITE_TEXT_SKIP_CHAR	ld	hl,(WRITE_TEXT+1)
+				inc	hl			; IX a szöveg következő karakterére mutat
+				ld	(WRITE_TEXT+1),hl
+				jp	WRITE_TEXT		; ugrás a kiírás elejére
+				
+				
+	; CHAR_SET - 768x10 pixels; 384x10 byte; 96 karakter x 10 sor; 1 karakter: 2 byte x 10 pixel
+	CHAR_SET		db	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,16,0,32,0,16,0,16,0,80,0,32,128,16,0,80,0,32,128,16,0,0,128,16,0,16,0,0,0,32,128,16,0,0,0,32,128
+				db	0,0,0,0,160,0,0,0,32,0,0,0,0,0,64,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,32,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,0,0,0,0,128,0,0,16,128,0,0,128,0,32,0,16,0,128,0,16,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,32,0,0,0,0,0,0,0,0,0,0,0,0,0,32,0,64,0,32,0,32,0,0,0,80,0,32,0,0,0,80,0,32,0,16,0,32,0,32,0,80,0,80,0,32,0,80,0,80,0
+				db	0,0,128,0,160,0,64,128,112,128,192,64,32,0,64,0,32,0,128,0,0,0,0,0,0,0,0,0,0,0,0,64,112,0,96,0,112,0,112,0,48,0,240,128,112,128,240,128,112,0,112,0,112,0,240,0,112,128,240,0,240,128,240,128,112,128,128,128,240,128,240,0,144,0,128,0,128,128,128,128,112,0,240,0,112,0,240,0,112,128,240,128,128,64,128,128,128,128,128,128,128,128,240,128,0,0,128,0,0,0,0,128,0,0,32,0,0,0,128,0,0,0,0,0,128,0,16,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,32,0,0,0,0,0,0,0,0,0,0,0,0,0,112,0,240,0,112,0,112,0,112,0,112,0,128,128,128,128,128,128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+				db	0,0,128,0,0,0,240,192,160,0,192,128,80,0,128,0,64,0,64,0,160,128,32,0,0,0,0,0,0,0,0,128,128,128,160,0,128,128,128,128,80,0,128,0,128,0,0,128,128,128,128,128,128,128,128,128,128,0,128,128,128,0,128,0,128,0,128,128,32,0,16,0,160,0,128,0,208,128,192,128,128,128,128,128,128,128,128,128,128,0,32,0,128,64,128,128,160,128,80,0,80,0,0,128,240,0,176,0,112,128,112,128,112,0,240,128,112,128,176,128,96,0,112,0,144,0,16,0,80,0,176,0,112,0,176,0,112,128,176,128,112,128,240,128,128,128,128,128,128,128,128,128,128,64,240,128,128,128,128,0,32,0,128,128,128,128,128,128,128,128,128,128,128,128,240,0,112,0,96,0,112,0,112,0,112,0,128,128,128,128,128,128
+				db	0,0,128,0,0,0,64,128,112,0,16,0,96,0,0,0,128,0,32,0,112,0,32,0,0,0,240,128,0,0,16,0,128,128,32,0,0,128,48,0,144,0,240,0,240,0,16,0,112,0,128,128,240,128,240,0,128,0,128,128,240,0,240,0,144,128,240,128,32,0,16,0,192,0,128,0,160,128,160,128,128,128,128,128,128,128,128,128,112,0,32,0,128,64,80,0,160,128,32,0,80,0,16,0,0,128,192,128,128,0,128,128,128,128,32,0,128,128,192,128,32,0,16,0,160,0,16,0,160,128,192,128,128,128,192,128,128,128,192,128,128,0,32,0,128,128,128,128,128,128,80,0,64,128,16,0,128,128,224,0,32,0,128,128,128,128,128,128,128,128,128,128,128,128,0,128,128,128,32,0,128,128,128,128,128,128,128,128,128,128,128,128
+				db	0,0,128,0,0,0,64,128,32,128,32,0,160,128,0,0,128,0,32,0,240,128,240,128,0,0,0,0,0,0,32,0,128,128,32,0,48,0,0,128,240,128,0,128,128,128,32,0,128,128,112,128,128,128,128,128,128,0,128,128,128,0,128,0,128,128,128,128,32,0,16,0,160,0,128,0,160,128,144,128,128,128,240,0,128,128,240,0,0,128,32,0,128,64,80,0,240,128,80,0,32,0,32,0,112,128,128,128,128,0,128,128,240,128,32,0,128,128,128,128,32,0,16,0,192,0,16,0,160,128,128,128,128,128,128,128,128,128,128,0,112,0,32,0,128,128,80,0,160,128,32,0,64,128,32,0,240,128,128,0,32,0,128,128,128,128,128,128,128,128,128,128,128,128,112,128,240,128,32,0,128,128,128,128,128,128,128,128,128,128,128,128
+				db	0,0,0,0,0,0,240,192,240,0,64,192,144,0,0,0,64,0,64,0,112,0,32,0,0,0,0,0,192,0,64,0,128,128,32,0,192,0,128,128,16,0,0,128,128,128,64,0,128,128,0,128,128,128,128,128,128,0,128,128,128,0,128,0,128,128,128,128,32,0,16,0,144,0,128,0,128,128,144,128,128,128,128,0,128,128,144,0,0,128,32,0,128,64,80,0,80,0,128,128,32,0,192,0,128,128,128,128,128,0,144,128,128,0,32,0,144,128,128,128,32,0,16,0,160,0,16,0,160,128,128,128,128,128,128,128,144,128,128,0,0,128,32,0,144,128,80,0,160,128,80,0,48,0,64,0,128,128,128,0,32,0,128,128,128,128,128,128,128,128,128,128,128,128,128,128,128,0,32,0,128,128,128,128,128,128,144,128,144,128,144,128
+				db	0,0,128,0,0,0,64,128,32,0,128,192,96,128,0,0,32,0,128,0,160,128,32,0,128,0,0,0,192,0,128,0,112,0,240,128,240,128,112,0,16,0,240,0,112,0,64,0,112,0,240,0,128,128,240,0,112,128,240,0,240,128,128,0,112,128,128,128,240,128,224,0,128,128,240,0,128,128,128,128,112,0,128,0,112,0,128,128,240,0,32,0,112,128,32,0,80,0,128,128,32,0,240,128,112,64,240,0,112,128,96,128,112,128,32,0,96,128,128,128,32,0,16,0,144,0,16,0,160,128,128,128,112,0,240,0,96,128,128,0,240,0,16,128,224,128,32,0,80,0,128,128,48,0,240,128,128,128,240,0,112,0,112,0,112,0,112,0,112,0,112,0,112,0,112,64,112,128,32,0,112,0,112,0,112,0,224,128,224,128,224,128
+				db	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,192,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,0,0,0,0,16,0,0,0,0,0,0,0,0,0,0,0,128,0,0,128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,32,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+				db	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,112,0,0,0,0,0,224,0,0,0,0,0,0,0,0,0,0,0,128,0,0,128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,192,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+				
+;--------------------------------------------------------------------------------------------------------------------------------------   
+; ZX7_DECOMPRESS - HL: Compressed data, DE: Target address
+				
+	ZX7_DECOMPRESS:						;di    ; disable interrupts               
+	DZX7STANDARD		ld	A,$80
+	COPYBYTELOOPEV		ldi				; copy literal byte
+	MAINLOOPEV		add	A,A			; check next bit
+				jp	Z,LOADBITS1		; no more bits left?
+				jp	C,LENSIZESTARTOD	; next bit indicates either literal or sequence
+				
+	COPYBYTELOOPOD		ldi				; copy literal byte
+	MAINLOOPOD		add	A,A			; check next bit
+				jp	NC,COPYBYTELOOPEV	; next bit indicates either literal or sequence
+				
+	               ; determine number of bits used for length (Elias gamma coding)
+	LENSIZESTARTEV		push	DE
+				ld	BC,1
+				ld	D,B
+	LENSIZELOOPEV		inc	D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS2EV		; no more bits left?
+				jp	NC,LENSIZELOOPEV
+				jp	LENVALUESTARTEV
+				
+	               ; determine number of bits used for length (Elias gamma coding)
+	LENSIZESTARTOD		push	DE
+				ld	BC,1
+				ld	D,B
+	LENSIZELOOPOD		inc	D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS2OD		; no more bits left?
+				jp	NC,LENSIZELOOPOD
+				jp	LENVALUESTARTOD
+				
+	               ; determine length
+	LENVALUELOOPEV		add	A,A			; check next bit
+				jp	Z,LOADBITS3EV		; no more bits left?
+				rl	C
+				rl	B
+				jp	C,EXITEV		; check end marker
+	LENVALUESTARTEV		dec	D
+				jp	NZ,LENVALUELOOPEV
+				inc	BC			; adjust length
+				
+				   ; determine offset                           
+	OFFSETSTARTOD		ld	E,(HL)			; load offset flag (1 bit) + offset value (7 bits)
+				inc	HL
+				sll	E			; opcode for undocumented instruction "SLL E" aka "SLS E"
+				jp	NC,OFFSETENDOD		; if offset flag is set,load 4 extra bits
+				add	A,A			; check next bit
+				rl	D			; insert first bit into D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS4		; no more bits left?
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS5		; no more bits left?
+				ccf
+				jp	C,OFFSETENDOD
+	OFFSETINCOD		inc	D			; equivalent to adding 128 to DE
+	OFFSETENDOD		rr	E			; insert inverted fourth bit into E
+				
+	               ; copy previous sequence
+				ex	(SP),HL			; store source,restore destination
+				push	HL			; store destination
+				sbc	HL,DE			; HL = destination - offset - 1
+				pop	DE			; DE = destination
+				ldir
+				pop	HL			; restore source address (compressed data)
+				jp	MAINLOOPOD
+				
+	LOADBITS1		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				jp	C,LENSIZESTARTOD	; next bit indicates either literal or sequence
+				jp	COPYBYTELOOPOD
+				
+	LOADBITS2EV		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				jp	NC,LENSIZELOOPEV
+				jp	LENVALUESTARTEV
+				
+	LOADBITS2OD		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				jp	NC,LENSIZELOOPOD
+				jp	LENVALUESTARTOD
+				
+	LOADBITS3EV		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	C
+				rl	B
+				jp	NC,LENVALUESTARTEV	; check end marker
+	EXITEV			pop	DE
+				ret
+				
+	LOADBITS4		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDOD
+				jp	OFFSETINCOD
+				
+	LOADBITS5		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				ccf
+				jp	C,OFFSETENDOD
+				jp	OFFSETINCOD
+				
+	               ; determine length
+	LENVALUELOOPOD		add	A,A			; check next bit
+				jp	Z,LOADBITS3OD		; no more bits left?
+				rl	C
+				rl	B
+				jp	C,EXITOD		; check end marker
+	LENVALUESTARTOD		dec	D
+				jp	NZ,LENVALUELOOPOD
+				inc	BC			; adjust length                              
+				
+	               ; determine offset
+	OFFSETSTARTEV		ld	E,(HL)			; load offset flag (1 bit) + offset value (7 bits)
+				inc	HL
+				sll	E			; opcode for undocumented instruction "SLL E" aka "SLS E"
+				jp	NC,OFFSETENDEV		; if offset flag is set,load 4 extra bits
+				add	A,A			; check next bit
+				jp	Z,LOADBITS6		; no more bits left?
+				rl	D			; insert first bit into D
+				add	A,A			; check next bit
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS7		; no more bits left?
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDEV
+	OFFSETINCEV		inc	D			; equivalent to adding 128 to DE
+	OFFSETENDEV		rr	E			; insert inverted fourth bit into E
+				
+	               ; copy previous sequence
+				ex	(SP),HL			; store source,restore destination
+				push	HL			; store destination
+				sbc	HL,DE			; HL = destination - offset - 1
+				pop	DE			; DE = destination
+				ldir
+				pop	HL			; restore source address (compressed data)
+				jp	MAINLOOPEV
+				
+	LOADBITS3OD		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	C
+				rl	B
+				jp	NC,LENVALUESTARTOD	; check end marker
+	EXITOD			pop	DE
+				ret
+				
+	LOADBITS6		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	D			; insert first bit into D
+				add	A,A			; check next bit
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDEV
+				jp	OFFSETINCEV
+				
+	LOADBITS7		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDEV
+				jp	OFFSETINCEV
+				ret
+				
+;--------------------------------------------------------------------------------------------------------------------------------------                                   
+; DIGI SOUND PLAYER
+; input: DE - length in bytes
+; input: HL - start pointer
+; input: C - video mode: 1 4 color, 2 - 16 color
+;--------------------------------------------------------------------------------------------------------------------------------------  
+	DIGI_DELAY		equ	25
+				
+	PLAY_DIGI_SOUND:	xor	a
+				out	(4),a
+				out	(5),a
+				
+	PLAY			ld	A,(HL)			; A regiszterben az aktuális digi hang
+; felső 4 bit lejátszása
+				srl	A			; jobbra eltoljuk A regiszter bitjeit kétszer,
+				srl	A			; így a felső 4 bit kerül az 5-2. bitekre
+				and	60			; alsó-felső 2 bitet nullázzuk
+				ld	B,A			; B regiszterbe elmentjük A regiszter értékét
+				ld	A,C			; A regiszterben a grafikus mód
+				or	B			; "rákeverjük" a digi hangot a 2-5. bitekre
+				out	(6),A			; kiküldjük az amplitúdó értéket a 6-os portra
+; szünetet tartunk (DIGI_DELAY-t a frekvenciához kell állítani)
+	DD1:			ld	B,DIGI_DELAY		; a szünet hossza
+	DELAY_1			djnz	DELAY_1			; önmagára ugró ciklus a szünet hosszáig
+; alsó 4 bit lejátszása
+				jp	pl1			; just for balanced timing 30 Tcycle
+	pl1			jp	pl2
+	pl2			jp	pl3
+	pl3			
+				
+				ld	A,(HL)			; A regiszterben a digi hang aktuális byte-ja
+				sla	A			; balra eltoljuk A regiszter bitjeit kétszer,
+				sla	A			; így az alsó 4 bit kerül az 5-2. bitekre
+				and	60			; alsó-felső 2 bitet nullázzuk
+				ld	B,A			; B regiszterbe elmentjük A regiszter értékét
+				ld	A,C			; A regiszterben a grafikus mód
+				or	B			; "rákeverjük" a digi hangot a 2-5. bitekre
+				out	(6),A			; kiküldjük az amplitúdó értéket a 6-os portra
+; mintavételezésnek megfelelő szünetet tartunk ismét
+	DD2:			ld	B,DIGI_DELAY		; a szünet hossza
+	DELAY_2			djnz	DELAY_2			; önmagára ugró ciklus a szünet hosszáig
+; ciklus vége 30 Tcycle
+				inc	HL			; HL a következő lejátszandó byte-ra mutat
+				dec	DE			; csökkentjük a hátralevő byte-ok számát
+				ld	A,D			; ellenőrizzük, hogy
+				or	E			; nulla-e
+				jp	NZ,PLAY			; ha nem, akkor ugrás a lejátszó ciklus elejére
+				
+				ret
+				
+; ---------------------------------------------------------
+; TITLE EFFECT
+; --------------------------------------------------------- 							
+	LOGO_Y_START		equ	7			; Hányadik sornál kezdődik
+	LOGO_OFFSET_X		equ	13			; (64 - 40) / 2 = 12 bájt margó
+	LOGO_WIDTH		equ	40			; Csak a középső 38 bájtot effektezzük
+	LOGO_HEIGHT		equ	46			; Magasság
+				
+	plasma_timer:		db	0
+				
+	; A kezdőcímbe bele kell számolni a margót (+12)!
+	LOGO_START_ADDR		equ	$8000 + (64*LOGO_Y_START)+LOGO_OFFSET_X
+				
+	e_animate_logo:		
+			; --- OFFSET SZÁMÍTÁS (0..3) ---
+				ld	a,(plasma_timer)
+				inc	a
+				ld	(plasma_timer),a
+				and	3			; Csak az alsó 2 bit (0,1,2,3)
+				ld	c,a
+				ld	b,0			; BC = Offset
+				
+				ld	hl,LOGO_START_ADDR
+				add	hl,bc			; Kezdőcím eltolása a frame szerint (0-3)
+				
+				ld	b,LOGO_HEIGHT
+				ld	de,64 - LOGO_WIDTH
+				
+	.loop_y:		
+				ld	c,b
+				
+				ld	b,LOGO_WIDTH/4		; Csak negyedannyi pixel (9 db)
+				
+	.loop_x:		
+				ld	a,(hl)			; Pixel olvasása
+				or	a
+				jp	z,.skip_pixel		; 0-t békén hagyjuk
+				
+				
+			; --- EFFEKT ---
+				ld	a,(hl)
+				rrca
+				rrca
+				rrca
+				rrca
+				ld	(hl),a
+				
+	.skip_pixel:		
+			; 4-esével lépünk (Every 4th pixel)
+				inc	hl
+				inc	hl
+				inc	hl
+				inc	hl
+				
+				djnz	.loop_x
+				add	hl,de			; Köv. sor címe
+				ld	b,c
+				djnz	.loop_y
+				ret
+				
+; LOAD CREDIT MUSIC
+;--------------------------------------------------------------------------------------------------------------------------------------                                   
+	LOAD_CREDIT_MUSIC:	
+				ld	bc,40			; setup parameters for CREDITS MUSIC
+				ld	(CH1_VOL_RELEASE+1),bc
+				ld	bc,0
+				ld	(CH2_VOL_RELEASE+1),bc
+				ld	bc,20
+				ld	(CH3_VOL_RELEASE+1),bc
+				ld	a,$14
+				ld	(CH1_VOLUME+1),a
+				ld	a,$12
+				ld	(CH2_VOLUME+1),a
+				ld	a,$04
+				ld	(CH3_VOLUME+1),a
+				
+				ld	A,$B0			; lapozási kód: U0, U1, U2, U3
+				out	($02),a			; Belapozás
+				ld	hl,MUSIC2_DATA_ZX7
+				ld	de,MUSIC_DATA
+				call	ZX7_DECOMPRESS
+				ret
+				
+;--------------------------------------------------------------------------------------------------------------------------------------				
+	COPYRIGHT_TEXT:		
+				ld	a,$07			; extra color
+				ld	(color_and_value_1),a
+				ld	(color_and_value_1+1),a
+				ld	(color_and_value_1+2),a
+				ld	(color_and_value_1+3),a
+				ld	(color_and_value_2),a
+				ld	(color_and_value_2+1),a
+				ld	(color_and_value_2+2),a
+				ld	(color_and_value_2+3),a
+				ld	BC,$0415
+				call	RST30DB3
+				ld	DE,cop1
+				call	RST30DB2
+				ld	BC,$0616
+				call	RST30DB3
+				ld	DE,cop2
+				call	RST30DB2
+				ld	BC,$0617
+				call	RST30DB3
+				ld	DE,cop3
+				call	RST30DB2
+				ret
+				
+;--------------------------------------------------------------------------------------------------------------------------------------                                   				
+	isz0:			db	"VÁLASSZ JÁTÉKTERET", 0
+	isz1:			db	"ŰRCSATA", 0
+	isz2:			db	"HARC A BOLYGÓN", 0
+	isz3:			db	"HIÁNYZÓ ADAT FÁJL!",0
+	isz4:			db	"BETÖLTÉS, KÉRLEK VÁRJ...",0
+	cop1:			db	"(c) 2026 by Fast and Force",0
+	cop2:			db	"original SID  music by", 0
+	cop3:			db	"Michal Brzeski (Michu)",0
+				
+	TITLE_PIC_ZX7		incbin	"0-title.bin.zx7"
+	MUSIC2_DATA_ZX7		incbin	"0-Crack_It_Up.sid.bin.zx7"
+				
+	isz5:			db	"MENEKÜLÉS A BOLYGÓRÓL",0
+				
+;--------------------------------------------------------------------------------------------------------------------------------------                                   		
+	MENU_ITEM_CNT		equ	4			; number of selectable menu items
+	MENU_TEXT_CNT		equ	5			; caption + menu items
+	BOX_HEIGHT		equ	11			; selector frame height in pixel rows
+
+	PROGRAM_LOADER:		
+				call	CRTC_DISABLE		; CRTC megjelenítés letiltva
+				call	CLS
+				
+				di
+				ld	a,1
+				out	(6),a
+				ld	(GR_MODE+1),a
+				
+				xor	a
+				out	($60),A
+				out	($61),A
+				out	($62),A
+				out	($63),A
+				
+				call	LOAD_CREDIT_MUSIC
+				
+				ld	A,$90			; lapozási kód: U0, U1, VID, U3
+				out	($02),a			; Belapozás
+				ld	hl,TITLE_PIC_ZX7
+				ld	de,$8000
+				call	ZX7_DECOMPRESS
+				call	COPYRIGHT_TEXT
+				call	CRTC_ENABLE
+				call	START_MUSIC_MIXER	; starts SOUND GENERATOR and MUSIC PLAYER INTERRUPT
+				
+				halt
+				
+				xor	a			; fekete
+				out	($60),A
+				ld	A,$55			; fehér
+				out	($61),A
+				ld	A,$45			; lila
+				out	($62),A
+				ld	A,$54			; sárga       
+				out	($63),A
+				
+				xor	a			; normal color		
+				ld	hl,color_and_value_1
+				ld	b,4
+	menu_cv1:		ld	(hl),a
+				inc	hl
+				djnz	menu_cv1
+				ld	hl,color_and_value_2
+				ld	b,4
+	menu_cv2:		ld	(hl),a
+				inc	hl
+				djnz	menu_cv2
+				
+				ld	hl,MENU_TEXT_TAB	; caption + the menu items from the table
+				ld	b,MENU_TEXT_CNT
+	menu_text_loop:		push	bc
+				ld	c,(hl)			; character row
+				inc	hl
+				ld	b,(hl)			; character column
+				inc	hl
+				push	hl
+				call	RST30DB3
+				pop	hl
+				ld	e,(hl)			; text address
+				inc	hl
+				ld	d,(hl)
+				inc	hl
+				push	hl
+				call	RST30DB2
+				pop	hl
+				pop	bc
+				djnz	menu_text_loop
+				
+				ld	a,0			; default menu item is 0.
+				ld	(menu_item_selected),a
+				call	MENU_ITEM_XOR
+	MENU_RUNLOOP:		
+	wt2:			halt
+				call	e_animate_logo
+				
+				ld	a,(MUSICPOS+2)		; control last frame after restarting the music
+				cp	$E5
+				jp	nz,menu_process_joy
+				ld	a,(MUSICPOS+1)
+				cp	$A0
+				jp	c,menu_process_joy
+				
+				ld	HL,MUSIC_DATA-1		; RESTART music
+				ld	(MUSICPOS+1),HL
+				
+; process joystick and keyboard
+	menu_process_joy	ld	A,8			; check buttons
+				out	(3),A			; select 8th row of keyboard matrix
+				in	A,(88)			; read keyboard matrix row
+				bit	1,A			; check UP is pressed
+				jp	nz,menu_check_down
+				ld	e,$FF			; step -1
+				jp	menu_move_item
+	menu_check_down		bit	2,A			; check DOWN is pressed
+				jp	nz,menu_chek_fire
+				ld	e,1			; step +1
+	menu_move_item		ld	a,(menu_item_selected)
+				add	a,e
+				cp	MENU_ITEM_CNT		; out of range keeps the selection
+				jp	nc,MENU_RUNLOOP
+				push	af			; keep the new index: MENU_ITEM_XOR uses B
+				call	MENU_ITEM_XOR		; erase the old frame
+				pop	af
+				ld	(menu_item_selected),a
+				call	MENU_ITEM_XOR		; draw the new frame
+				jp	MENU_RUNLOOP
+	menu_chek_fire		bit	3,A			; check FIRE is pressed                           
+				jp	NZ,menu_check_space
+				jp	end_of_menu
+	menu_check_space	ld	A,7			; check the ESC button
+				out	(3),A			; select 7th row of keyboard matrix
+				in	A,(88)			; read keyboard matrix row
+				bit	5,A			; check UP is pressed			
+				jp	nz,MENU_RUNLOOP
+				
+	end_of_menu:		call	STOP_MUSIC_MIXER
+				jp	PLASMOID1_LOADER
+				
+;--------------------------------------------------------------------------------------------------------------------------------------				
+	menu_item_selected	db	1
+				
+	MENU_ITEM_XOR		ld	a,(menu_item_selected)
+				add	a,a
+				add	a,a			; 4 bytes per table entry
+				ld	e,a
+				ld	d,0
+				ld	hl,MENU_BOX_TAB
+				add	hl,de
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)			; DE = frame top left in video ram
+				inc	hl
+				ld	a,(hl)			; frame width in bytes
+				ld	(MXW+1),a
+				inc	hl
+				ld	a,(hl)			; row step (low byte only)
+				ld	(MXS+1),a
+				ex	de,hl			; HL = video ram position
+				ld	C,BOX_HEIGHT		; rows
+	ZX0:
+	MXW			ld	B,32			; columns (self-modified)
+	ZX1			ld	A,(HL)
+				cpl
+				ld	(HL),A
+				inc	HL
+				djnz	ZX1
+	MXS			ld	DE,32			; row step (self-modified)
+				add	HL,DE
+				dec	C
+				jp	NZ,ZX0
+				ret
+				
+;--------------------------------------------------------------------------------------------------------------------------------------				
+; PROGRAM LOOADER
+	PLASM1_FILENAME:	db	10,"PLASM1.CAS"
+	PLASM2_FILENAME:	db	10,"PLASM2.CAS"
+				
+	PLASMOID1_LOADER:	call	CLS
+				xor	a			; normal color		
+				ld	hl,color_and_value_1
+				ld	b,4
+	load_cv1:		ld	(hl),a
+				inc	hl
+				djnz	load_cv1
+				ld	hl,color_and_value_2
+				ld	b,4
+	load_cv2:		ld	(hl),a
+				inc	hl
+				djnz	load_cv2
+				ld	BC,$040C
+				call	RST30DB3
+				ld	DE,isz4			;szöveg címe
+				call	RST30DB2
+				
+				ld	A,$70			; lapozási kód: U0, U1, U2, SYS
+				out	($02),a			; Belapozás
+				
+				ld	a,(menu_item_selected)
+				add	a,a
+				ld	e,a
+				ld	d,0
+				ld	hl,FILENAME_TAB
+				add	hl,de
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				rst	$30			; call CAS_OPEN with the selected game filename
+				db	$D3
+				ld	c,10			; error marker row (open)
+				or	a			; hibakezelés
+				jp	nz,LOADER_ERROR
+				ld	a,16
+				ld	(lhl_counter+1),a
+	loadheaderloop:		rst	$30			; call CAS_CHIN 16x
+				db	$D1
+				ld	c,14			; error marker row (program header)
+				or	a			; hibakezelés
+				jp	nz,LOADER_ERROR
+	lhl_counter		ld	a,16
+				dec	a
+				ld	(lhl_counter+1),a
+				jp	nz,loadheaderloop
+				
+				ld	a,(menu_item_selected)
+				add	a,a
+				ld	e,a
+				ld	d,0
+				ld	hl,FILE_LEN_TAB
+				add	hl,de
+				ld	c,(hl)
+				inc	hl
+				ld	b,(hl)
+				ld	de,MAIN			; dynamic memory area ($3700)
+				rst	$30			; call CAS_BKIN
+				db	$D2
+				ld	c,16			; error marker row (payload)
+				or	a			; hibakezelés
+				jp	nz,LOADER_ERROR
+				rst	$30			; call CAS_CLOSE
+				db	$D4
+				ld	c,18			; error marker row (close)
+				or	a			; hibakezelés
+				jp	nz,LOADER_ERROR
+				ld	a,($3700)		; sanity check: every module starts
+				ld	c,20			;   with "jp MAIN" ($C3) at $3700
+				cp	$C3
+				jp	nz,LOADER_ERROR
+				jp	MAIN			; start loaded program $3600
+				
+; TODO				
+; LOADER_ERROR - the caller puts the failing step in C, which is also the
+;   character row of the message: 10 open, 14 program header, 16 payload,
+;   18 close, 20 payload sanity check
+	LOADER_ERROR:		push	af			; A = system error code
+				ld	a,$90			; VID back to $8000 (the load
+				out	($02),a			;   used U0,U1,U2,SYS!)
+				pop	af
+				ld	b,7			; column 7, row = C
+				call	RST30DB3
+				ld	DE,isz3			;szöveg címe
+				call	RST30DB2
+	loader_err_wait:	ld	A,8			; wait for FIRE ...
+				out	(3),A
+				in	A,(88)
+				bit	3,A
+				jp	z,loader_err_done
+				ld	A,7			; ... or SPACE
+				out	(3),A
+				in	A,(88)
+				bit	5,A
+				jp	nz,loader_err_wait
+	loader_err_done:	rst	$30			; CAS_CLOSE (ignore the result)
+				db	$D4
+				jp	PROGRAM_LOADER		; back to the menu instead of crashing
+				
+; PROGRAM FILES (all four modules)
+;   The .CAS extension is required: VT-DOS uses it to recognise a CAS block
+;   structured file, and CAS_OPEN/CAS_CHIN/CAS_BKIN only work on those.
+	PLASM3_FILENAME:	db	10,"PLASM3.CAS"
+	JUKEBOX_FILENAME:	db	11,"JUKEBOX.CAS"
+	FILENAME_TAB:		dw	PLASM1_FILENAME,PLASM2_FILENAME,PLASM3_FILENAME,JUKEBOX_FILENAME
+	FILE_LEN_TAB:		dw	24553-144,34937-144,34397-144,7329-144
+				
+; menu texts: db row, column / dw text address (the caption is drawn first)
+	MENU_TEXT_TAB:		db	9,8
+				dw	isz0
+				db	12,13
+				dw	isz1
+				db	13,10
+				dw	isz2
+				db	14,6
+				dw	isz5
+				db	16,13
+				dw	isz6
+				
+; selector frames: dw video ram address / db width, db row step (64-width)
+;   item 0 row 109, item 1 row 119, item 2 row 129, item 3 row 149
+;   (a character row is 10 scan lines = 640 bytes, so one row down = +$280)
+	MENU_BOX_TAB:		dw	$9B4F
+				db	32,32
+				dw	$9DCF
+				db	32,32
+				dw	$A047
+				db	46,18
+				dw	$A54F
+				db	32,32
+				
+	isz6:			db	"JUKEBOX",0
+				
+				
+;==============================================================================================
+; DYNAMIC MEMORY AREA DATA & CODE will be overwritten by LOADER			
+;==============================================================================================
+				nop				; flag for last static memory address
+				org	$3700
+				
+;---------------------------------------------------------------------------------------------
+; MAIN
+;---------------------------------------------------------------------------------------------					
+	MAIN			di				; IT disabled
+				exx				; save registers
+				push	HL
+				push	BC
+				push	DE
+				exx
+				push	IX
+				push	IY
+				
+; CLEAR THE SHARED HI-SCORE SLOTS ($0737-$073F) - fresh program start
+				ld	hl,HS_3
+				ld	b,9
+				xor	a
+	HS_CLEAR:		ld	(hl),a
+				inc	hl
+				djnz	HS_CLEAR
+				
+;===============================				
+; GRAPHICS ELŐKÉSZÍTÉS				
+;===============================	
+; set border 						
+				xor	a
+				out	(0),A			; keret színe fekete
+; set palette				
+				ld	A,$00			; fekete       
+				out	($60),A
+				ld	A,$55			; fehér         
+				out	($61),A
+				ld	A,$41			; kék  
+				out	($62),A
+				ld	A,$01			; sötétkék       
+				out	($63),A
+				
+				call	rezonance_LOGO
+				
+				ld	A,$45			; lila       
+				out	($63),A
+				
+;===============================				
+; INTRO TEXT SCENE			
+;===============================
+				ld	A,$90			; lapozási kód: U0, U1, VID, U3
+				out	($02),a			; Belapozás
+				
+				call	star_init		; init star animation
+				
+				call	CRTC_DISABLE		; CRTC megjelenítés letiltva
+				call	CLS
+				ld	hl,PIC_TITLE_ZX7
+				ld	de,$8000
+				call	ZX7_DECOMPRESS
+				
+				ld	b,100
+	star_init_loop:		push	bc
+				call	star_update		; animate stars				
+				pop	bc
+				djnz	star_init_loop
+				
+				ld	A,$B0			; lapozási kód: U0, U1, U2, U3
+				out	($02),a			; Belapozás
+				ld	hl,DIGI_START		; prepare DIGI SOUND
+				ld	de,MUSIC_DATA
+				call	ZX7_DECOMPRESS
+				ld	A,$90			; lapozási kód: U0, U1, VID, U3
+				out	($02),a			; Belapozás
+				call	CRTC_ENABLE		; CRTC megjelenítés engedélyezve
+				
+				ld	hl,MUSIC_DATA
+				ld	de,6042
+				ld	c,2			; graphics 16
+				di
+				call	PLAY_DIGI_SOUND		; PLAY DIGI SOUND		
+				
+				ld	A,$B0			; lapozási kód: U0, U1, U2, U3
+				out	($02),a			; Belapozás
+				ld	hl,MUSIC_DATA_ZX7	; decompress music
+				ld	de,MUSIC_DATA
+				call	ZX7_DECOMPRESS
+				ld	A,$90			; lapozási kód: U0, U1, VID, U3
+				out	($02),a			; Belapozás
+				
+				call	START_MUSIC_MIXER	; starts SOUND GENERATOR and MUSIC PLAYER INTERRUPT
+				
+	wt1:			ld	b,100
+	wt11:			halt
+				djnz	wt11
+				
+				call	star_update		; animate stars
+				
+				ld	a,(MUSICPOS+2)		; control last frame after restarting the music
+				cp	$E5
+				jp	nz,msc_frame_cnt
+				ld	a,(MUSICPOS+1)
+				cp	$80
+				jp	c,msc_frame_cnt
+				
+				ld	bc,ADSR_CH_03
+				ld	(CH3_VOL_RELEASE+1),bc
+				ld	a,$10
+				ld	(CH3_VOLUME+1),a
+				ld	hl,10000
+				ld	(msc_frame_cnt+1),hl
+				ld	HL,MUSIC_DATA-1		; RESTART music
+				ld	(MUSICPOS+1),HL
+				
+	msc_frame_cnt:		ld	a,(MUSICPOS+2)		; control last frame after restarting the music
+				cp	$D2
+				jp	nz,key_check
+				ld	a,(MUSICPOS+1)
+				cp	$40
+				jp	c,key_check
+				ld	bc,ADSR_CH_03_2
+				ld	(CH3_VOL_RELEASE+1),bc
+				ld	a,$14
+				ld	(CH3_VOLUME+1),a
+				
+	key_check:		ld	A,7			; check the SPACE button
+				out	(3),A			; select 7th row of keyboard matrix
+				in	A,(88)			; read keyboard matrix row
+				bit	5,A			; check SPACE is pressed
+				jp	z,wt_over
+				
+				ld	A,8			; check the FIRE on joystick
+				out	(3),A			; select 8th row of keyboard matrix
+				in	A,(88)			; read keyboard matrix row
+				bit	3,A			; check FIRE is pressed
+				jp	NZ,wt1
+				
+	wt_over:		call	STOP_MUSIC_MIXER
+				
+				jp	PROGRAM_LOADER
+				
+;--------------------------------------------------------------------------------------------------------------------
+; rezonance music
+;--------------------------------------------------------------------------------------------------------------------
+				
+	rezonance_LOGO:		di
+
+				xor	a			; MUTE SOUND generator
+				out	(4),a
+				out	(5),a
+				out	(0),a
+				call	CRTC_DISABLE
+				
+				ld	a,1			; 4 color mode
+				out	(6),A
+				ld	(GR_MODE+1),a
+				
+				ld	A,$90			; lapozási kód: U0, U1, VID, U3
+				out	($02),a			; Belapozás
+				ld	hl,LOGO_PIC_ZX7		; decompress picture to video ram
+				ld	de,$8000
+				call	ZX7_DECOMPRESS
+				
+				ld	A,$B0			; lapozási kód: U0, U1, U2, U3
+				out	($02),a			; Belapozás
+				ld	hl,REZONANCE_MUSIC
+				ld	bc,86
+				ld	de,MUSIC_DATA
+				ldir
+				ld	bc,0			; setup parameters for FAF LOGO REZONANCE SOUND
+				ld	(CH1_VOL_RELEASE+1),bc
+				;ld	bc,0
+				ld	(CH2_VOL_RELEASE+1),bc
+				;ld	bc,0
+				ld	(CH3_VOL_RELEASE+1),bc
+				ld	a,$14
+				ld	(CH1_VOLUME+1),a
+				;ld	a,$14
+				ld	(CH2_VOLUME+1),a
+				;ld	a,$14
+				ld	(CH3_VOLUME+1),a
+				
+				call	CRTC_ENABLE
+				call	START_MUSIC_MIXER
+				
+				ld	bc,16000
+	logo_f_wait:		halt
+				dec	bc
+				ld	a,b
+				or	c
+				jp	nz,logo_f_wait
+				
+				
+				ld	a,24
+				ld	(volcounter+1),a
+	vegtel:			halt
+	volcounter:		ld	a,24
+				sub	4
+				ld	(volcounter+1),a
+				ld	(CH1_VOLUME+1),a
+				ld	(CH2_VOLUME+1),a
+				ld	(CH3_VOLUME+1),a
+				jp	z,logo_END
+				
+				ld	bc,255
+	littlewait:		halt
+				dec	bc
+				ld	a,b
+				or	c
+				jp	nz,littlewait
+				jp	vegtel
+				
+	logo_END:		call	STOP_MUSIC_MIXER
+				call	CRTC_DISABLE
+				ld	bc,$16			; setup parameters for MAIN TITLE MUSIC
+				ld	(CH1_VOL_RELEASE+1),bc
+				ld	bc,0
+				ld	(CH2_VOL_RELEASE+1),bc
+				ld	bc,$16
+				ld	(CH3_VOL_RELEASE+1),bc
+				ld	a,$14
+				ld	(CH1_VOLUME+1),a
+				ld	a,$C
+				ld	(CH2_VOLUME+1),a
+				ld	a,$10
+				ld	(CH3_VOLUME+1),a
+				ld	bc,$F4C0		; release counters left by the logo
+				ld	($1A4F),bc		;   resonance - same value the
+				ld	($1A6E),bc		;   jukebox sets, so both play
+				ld	($1A8D),bc		;   the intro from the same state
+				ld	a,$0C			; per-note CH2 volume reload
+				ld	($1B86),a		;   (loader MOD_VOLUME2)
+				ld	a,$10			; per-note CH3 volume reload
+				ld	($1BE9),a		;   (loader MOD_VOLUME3)
+				ld	a,2			; 16 color mode
+				out	(6),A
+				ld	(GR_MODE+1),a
+				
+				ret
+				
+; definition of music data record elements
+; musical sounds C1-C8	
+				
+	C1			equ	1
+	CISZ1			equ	2
+	D1			equ	3
+	DISZ1			equ	4
+	E1			equ	5
+	F1			equ	6
+	FISZ1			equ	7
+	G1			equ	8
+	GISZ1			equ	9
+	A1			equ	10
+	AISZ1			equ	11
+	B1			equ	12
+				
+	C2			equ	13
+	CISZ2			equ	14
+	D2			equ	15
+	DISZ2			equ	16
+	E2			equ	17
+	F2			equ	18
+	FISZ2			equ	19
+	G2			equ	20
+	GISZ2			equ	21
+	A2			equ	22
+	AISZ2			equ	23
+	B2			equ	24
+				
+	C3			equ	25
+	CISZ3			equ	26
+	D3			equ	27
+	DISZ3			equ	28
+	E3			equ	29
+	F3			equ	30
+	FISZ3			equ	31
+	G3			equ	32
+	GISZ3			equ	33
+	A3			equ	34
+	AISZ3			equ	35
+	B3			equ	36
+				
+	C4			equ	37
+	CISZ4			equ	38
+	D4			equ	39
+	DISZ4			equ	40
+	E4			equ	41
+	F4			equ	42
+	FISZ4			equ	43
+	G4			equ	44
+	GISZ4			equ	45
+	A4			equ	46
+	AISZ4			equ	47
+	B4			equ	48
+				
+	C5			equ	49
+	CISZ5			equ	50
+	D5			equ	51
+	DISZ5			equ	52
+	E5			equ	53
+	F5			equ	54
+	FISZ5			equ	55
+	G5			equ	56
+	GISZ5			equ	57
+	A5			equ	58
+	AISZ5			equ	59
+	B5			equ	60
+				
+	C6			equ	61
+	CISZ6			equ	62
+	D6			equ	63
+	DISZ6			equ	64
+	E6			equ	65
+	F6			equ	66
+	FISZ6			equ	67
+	G6			equ	68
+	GISZ6			equ	69
+	A6			equ	70
+	AISZ6			equ	71
+	B6			equ	72
+				
+	C7			equ	73
+	CISZ7			equ	74
+	D7			equ	75
+	DISZ7			equ	76
+	E7			equ	77
+	F7			equ	78
+	FISZ7			equ	79
+	G7			equ	80
+	GISZ7			equ	81
+	A7			equ	82
+	AISZ7			equ	83
+	B7			equ	84
+				
+	C8			equ	85
+				
+; definition of control codes	
+	MUTE			equ	86			; 0 Hz	channel is muted
+	SKIP			equ	$fe			; channel is skipped (previous sound continues)
+				
+	FRQINC00		equ	87			; increase freq const by 256
+	FRQINC01		equ	88			; increase freq const by 16
+	FRQINC02		equ	89			; increase freq const by 32
+	FRQINC03		equ	90			; increase freq const by 48
+	FRQINC04		equ	91			; increase freq const by 64
+	FRQINC05		equ	92			; increase freq const by 80
+	FRQINC06		equ	93			; increase freq const by 96
+	FRQINC07		equ	94			; increase freq const by 112
+	FRQINC08		equ	95			; increase freq const by 128
+	FRQINC09		equ	96			; increase freq const by 144
+	FRQINC0A		equ	97			; increase freq const by 160
+	FRQINC0B		equ	98			; increase freq const by 176
+	FRQINC0C		equ	99			; increase freq const by 192
+	FRQINC0D		equ	100			; increase freq const by 208
+	FRQINC0E		equ	101			; increase freq const by 224
+	FRQINC0F		equ	102			; increase freq const by 240					
+				
+	FRQDEC00		equ	103			; decrease freq const by 256
+	FRQDEC01		equ	104			; decrease freq const by 16
+	FRQDEC02		equ	105			; decrease freq const by 32
+	FRQDEC03		equ	106			; decrease freq const by 48
+	FRQDEC04		equ	107			; decrease freq const by 64
+	FRQDEC05		equ	108			; decrease freq const by 80
+	FRQDEC06		equ	109			; decrease freq const by 96
+	FRQDEC07		equ	110			; decrease freq const by 112
+	FRQDEC08		equ	111			; decrease freq const by 128
+	FRQDEC09		equ	112			; decrease freq const by 144
+	FRQDEC0A		equ	113			; decrease freq const by 160
+	FRQDEC0B		equ	114			; decrease freq const by 176
+	FRQDEC0C		equ	115			; decrease freq const by 192
+	FRQDEC0D		equ	116			; decrease freq const by 208
+	FRQDEC0E		equ	117			; decrease freq const by 224
+	FRQDEC0F		equ	118			; decrease freq const by 240
+				
+	ADSR00			equ	119			; volume ADSR 0 
+	ADSR01			equ	120			; volume ADSR 1	
+	ADSR02			equ	121			; volume ADSR 2
+	ADSR03			equ	122			; volume ADSR 3
+	ADSR04			equ	123			; volume ADSR 4
+	ADSR05			equ	124			; volume ADSR 5
+	ADSR06			equ	125			; volume ADSR 6
+	ADSR07			equ	126			; volume ADSR 7
+	ADSR08			equ	127			; volume ADSR 8
+	ADSR09			equ	128			; volume ADSR 9
+	ADSR0A			equ	129			; volume ADSR 10
+	ADSR0B			equ	130			; volume ADSR 11
+	ADSR0C			equ	131			; volume ADSR 12
+	ADSR0D			equ	132			; volume ADSR 13
+	ADSR0E			equ	133			; volume ADSR 14
+	ADSR0F			equ	134			; volume ADSR 15
+				
+	WAVE01			equ	135			; sqaure waveform
+	WAVE02			equ	136			; triangle waveform
+	WAVE03			equ	137			; sawtooth waveform
+	WAVE04			equ	138			; noise waveform
+				
+	LOOP			equ	$ff			; loop entire music
+				
+	; U0,U1,VID,U3 paging can be used			
+	PIC_TITLE_ZX7		incbin	"0-plasmoid_mainTVC.bin.zx7"
+				
+	LOGO_PIC_ZX7		incbin	"0-logo_picture.zx7"
+				
+	;from here ONLY U0,U1,U2,U3 paging is needed!
+	MUSIC_DATA_ZX7		incbin	"0-Plasma_Intro.sid.bin.zx7"
+	DIGI_START		incbin	"0-8kHz_missinplasmoidstarts.bin.zx7"
+				
+	REZONANCE_MUSIC		db	C1,C1,C1
+				db	SKIP,FRQDEC01,FRQINC02
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	SKIP,SKIP,SKIP
+				db	LOOP
+; =================================================================
+; STAR SYSTEM (Variables based)
+; Memory Range: $8000 - $BC00
+; =================================================================
+	star_index:		db	0
+	s_current_buff_ptr:	dw	0			; Mutató a star_buffer aktuális elemére
+	s_vram_addr:		dw	0			; Ideiglenes VRAM cím tároló
+	s_retry_cnt:		db	0
+	star_buffer:		equ	$0300
+				
+	MAX_STARS		equ	100
+				
+; =================================================================
+; STAR_INIT
+; =================================================================
+	star_init:		
+				ld	hl,star_buffer
+				ld	b,MAX_STARS * 2
+				xor	a
+	.si_loop:		
+				ld	(hl),a
+				inc	hl
+				dec	b
+				jp	nz,.si_loop
+				
+				xor	a
+				ld	(star_index),a
+				ret
+				
+; =================================================================
+; STAR_UPDATE
+; =================================================================
+	star_update:		
+			; --- 1. Melyik csillag? ---
+				ld	a,(star_index)
+				ld	e,a
+				ld	d,0
+				
+				ld	hl,star_buffer
+				add	hl,de
+				add	hl,de
+				
+				ld	(s_current_buff_ptr),hl
+				
+			; --- 2. Törlés ---
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				ld	(s_vram_addr),de
+				
+				ld	a,d
+				or	e
+				jp	z,.gen_phase		; Ha 0000, nincs mit törölni
+				
+			; Törlés
+				xor	a
+				ld	(de),a
+				
+	.gen_phase:		
+			; --- 3. ÚJ POZÍCIÓ (Retry Loop) ---
+			; Megpróbálunk 5x keresni helyet. Ha nem sikerül, feladjuk.
+				ld	a,5
+				ld	(s_retry_cnt),a
+				
+	.retry_rnd:		
+			; High Byte ($80 - $BC)
+				call	e_random
+				and	$3F
+				add	a,$80
+	star_height:		cp	$BC
+				jp	nc,.retry_rnd
+				
+				push	af			; <--- FIX: MENTJÜK A KISZÁMOLT MAGAS BÁJTOT!
+				
+			; Low Byte ($00 - $FF)
+			; Az e_random tönkreteszi a D-t, de az A-t stackbe mentettük
+				call	e_random
+				ld	e,a			; E = Random Low
+				
+				pop	af			; <--- FIX: VISSZATÖLTJÜK
+				ld	d,a			; D = Random High
+				
+			; Eredmény mentése
+				ld	(s_vram_addr),de
+				
+			; --- 4. ÜRES? ---
+				ld	a,(de)
+				or	a
+				jp	z,.found_empty		; Üres! Kirajzolhatjuk.
+				
+			; Foglalt volt... Próbáljuk újra?
+				ld	a,(s_retry_cnt)
+				dec	a
+				ld	(s_retry_cnt),a
+				jp	nz,.retry_rnd
+				
+			; 5 próbálkozás után sem talált helyet -> Csillag kikapcsolása
+				jp	.kill_star
+				
+	.found_empty:		
+			; --- 5. RAJZOLÁS ---
+				ld	a,r
+				and	$2A
+				or	128
+				ld	(de),a
+				
+			; Mentés a pufferbe
+				ld	hl,(s_current_buff_ptr)
+				ld	(hl),e
+				inc	hl
+				ld	(hl),d
+				jp	.next_iter
+				
+	.kill_star:		
+			; Nem sikerült lerakni, nullázzuk a puffert
+				ld	hl,(s_current_buff_ptr)
+				xor	a
+				ld	(hl),a
+				inc	hl
+				ld	(hl),a
+				
+	.next_iter:		
+			; --- 6. Index léptetés ---
+				ld	a,(star_index)
+				inc	a
+				cp	MAX_STARS
+				jp	c,.idx_ok
+				xor	a
+	.idx_ok:		
+				ld	(star_index),a
+				
+				ret
+				
+				end
+				

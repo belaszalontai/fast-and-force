@@ -1,0 +1,25 @@
+; ===========================================================================
+; PLASMOID 3 - FINALE DATA (win picture + bonus music)
+; ---------------------------------------------------------------------------
+; This is NOT a runnable module: plasm3.dt80asm loads FINALE.CAS at run time
+; to U2 $8000 with the system CAS calls (CAS_OPEN / 16x CAS_CHIN / CAS_BKIN /
+; CAS_CLOSE), because the two blobs do not fit into the 64K window of the
+; game module.
+;
+; Payload order and sizes MUST match the equates in plasm3.dt80asm:
+;   5-win.bmp.bin.zx7         7936 B zx7 -> 15360 B G16 picture (WIN_PIC_LEN)
+;   4-iced_aliens.sid.bin.zx7 3435 B zx7 -> 13803 B music (MUSIC_BONUS_LEN)
+; If an asset is regenerated, update WIN_PIC_LEN / MUSIC_BONUS_LEN in
+; plasm3.dt80asm as well.
+;
+; Built by toolchain/build.py as FINALE.CAS and copied into the DSK next to
+; the five CAS modules.
+; ===========================================================================
+	org	$8000
+
+	genbinary			; data only, no BASIC header
+
+	incbin	"5-win.bmp.bin.zx7"
+	incbin	"4-iced_aliens.sid.bin.zx7"
+
+	end

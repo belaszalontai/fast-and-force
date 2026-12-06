@@ -1,0 +1,10 @@
+# Build artifacts (the shipped DSK is tracked, the rest is regenerated)
+build/*.CAS
+build/*.cas
+build/raw/
+
+# Assembler / Python temporaries
+*.sym
+*.hex
+__pycache__/
+.sj.asm

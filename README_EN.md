@@ -23,7 +23,7 @@ github_release/
 │   ├── 2025/                # lovebyte, toad2025, xbasic-basicinvaders,
 │   │                        # xbasic-dimensionloop
 │   └── 2026/                # arok-demo-2026, buek-demo, plasmoid-arcade,
-│                            # stmf-player
+│                            # plasmoid3d, stmf-player
 └── HT1080Z/                 # HT-1080Z projects
     ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
     │                        # pt3-player, sid-player-hw, sid-player-sw
@@ -121,7 +121,14 @@ github_release/
   - Asset: `out24.bin.zx7`
   - Build: `BUEK-DEMO.cas`
 
-- **`TVC/2026/plasmoid-arcade/`** – PLASMOID: complete arcade game (the largest project)
+- **`TVC/2026/plasmoid3d/`** – PLASMOID 3D: the complete released game (loader + 3 game modules + jukebox + finale) with a structured source tree
+  - Sources: `src/plasmoid.dt80asm` (loader), `src/plasm1.dt80asm`, `src/plasm2.dt80asm`, `src/plasm3.dt80asm`, `src/plasm3_finale.dt80asm`, `src/jukebox.dt80asm`
+  - Assets: `assets/` – the 48 ZX7-compressed files the sources `incbin`
+  - Build: `toolchain/build.cmd` (Python 3.13 + SJASMPlus 1.24.0) → `build/PLASMOID3D.DSK`
+  - Build output: `build/PLASMOID3D.DSK` – 360K VT-DOS disk image with 6 files
+  - Notes: the project folder has its own `README.md` (build, run, controls, music credits)
+
+- **`TVC/2026/plasmoid-arcade/`** – PLASMOID: earlier single-file version (predecessor of plasmoid3d)
   - Source: `plasmoid.dt80asm` (155 KB)
   - Graphics: `plasmoid_mainTVC.bin.zx7`, `title.bin.zx7`, `ship_main.bin.zx7`, `gameoverTVC.bin.zx7`, `rewardTVC.bin.zx7`, `logo_picture.zx7`, `explosion.bin.zx7`
   - Music: `Plasma_Intro.sid.bin.zx7`, `Crack_It_Up.sid.bin.zx7`, `Outro.sid.bin.zx7`

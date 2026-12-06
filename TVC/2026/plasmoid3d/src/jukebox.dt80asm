@@ -1,0 +1,753 @@
+; COMMON CODE AND DATA ENTRY POINTS LOADED BY PLASMOID LOADER (PLASMOID.CAS)
+; DO NOT MODIFY
+;
+	IT_HANDLER		equ	$1A06
+	PAC1			equ	$1A0A
+	PAC2			equ	$1A0F
+	PAC3			equ	$1A14
+	CH1_VOLUME		equ	$1A1E
+	CH2_VOLUME		equ	$1A25
+	CH3_VOLUME		equ	$1A2C
+	GR_MODE			equ	$1A31
+	DURATION_COUNTER	equ	$1A35
+	CH1_VOL_RELEASE		equ	$1A5B
+	CH2_VOL_RELEASE		equ	$1A7A
+	CH3_VOL_RELEASE		equ	$1A99
+
+	ADSR_CH_01		equ	$16
+	ADSR_CH_02		equ	$0
+	ADSR_CH_03		equ	$16
+	ADSR_CH_03_2		equ	$150
+
+; ADSR counters: the self-modified operands of the IT handler's release code.
+; They are NOT reset by STOP/START_MUSIC_MIXER, so a track left behind its own
+; values - every track start rewrites them together with the release values.
+; Addresses verified against the loader symbol table.
+	CH1_VOL_RELEASE_CNT	equ	$1A4E
+	CH2_VOL_RELEASE_CNT	equ	$1A6D
+	CH3_VOL_RELEASE_CNT	equ	$1A8C
+	IT_HANDLER_1		equ	$1C8B
+	IT_HANDLER_2		equ	$1C8C
+
+	START_MUSIC_MIXER	equ	$1C8E
+	STOP_MUSIC_MIXER	equ	$1CCB
+
+	CRTC_DISABLE		equ	$1DBD
+	CRTC_ENABLE		equ	$1DC6
+	CLS			equ	$1DCF
+
+	RST30DB3		equ	$1DE3
+	RST30DB2		equ	$1DFB
+
+	ZX7_DECOMPRESS		equ	$264C
+
+	LOAD_CREDIT_MUSIC	equ	$27C2
+
+	COPYRIGHT_TEXT		equ	$27F4
+; the three credit strings of the loader (they stay in sync with it)
+	COPYRIGHT_1		equ	$2889		; "(c) 2026 by Fast and Force"
+	COPYRIGHT_2		equ	$28A4		; "original SID  music by"
+	COPYRIGHT_3		equ	$28BB		; "Michal Brzeski (Michu)"
+	e_animate_logo		equ	$2794
+	TITLE_PIC_ZX7		equ	$28D2
+	MUSIC2_DATA_ZX7		equ	$2D17
+
+	VRAM_POSITION		equ	$1DE1
+	color_and_value_1	equ	$1E9C
+	color_and_value_2	equ	$1EA7
+	PROGRAM_LOADER		equ	$34DF
+
+	MUSICPOS		equ	$1AB9
+	MUSIC_DATA		equ	$C000
+
+	MASTER_VOLUME_CH1	equ	$14
+	MASTER_VOLUME_CH2	equ	$0C
+	MASTER_VOLUME_CH3	equ	$10
+
+; The jukebox voices are ROTATED against the loader's data channels:
+;   jukebox CH1 = loader data CH3,  jukebox CH2 = loader data CH1,
+;   jukebox CH3 = loader data CH2.
+; These three constants are the loader's per-channel volume ceilings, named by
+; the DATA channel they belong to.
+	CH1_MASTER		equ	$14	; loader data CH1 - bass
+	CH2_MASTER		equ	$0C	; loader data CH2 - melody
+	CH3_MASTER		equ	$10	; loader data CH3 - counter voice
+
+; Per-note volume reload inside the loader's music interrupt.  On every new
+; note these instructions overwrite the CHx_VOLUME operands, so they are the
+; only way to change the volume ceiling.  Addresses verified against the
+; loader binary ($1B22 / $1B85 / $1BE8).
+	MOD_VOLUME1		equ	$1B22
+	MOD_VOLUME2		equ	$1B85
+	MOD_VOLUME3		equ	$1BE8
+
+; ===========================================================================
+; PLASMOID 3D - JUKEBOX (4th re-loadable module)
+; ---------------------------------------------------------------------------
+; Loaded by PLASMOID.CAS to $3700 exactly like PLASMOID 1/2/3, so it has NO
+; BASIC header and is never started on its own.
+;
+; SCREEN: the very same picture as the loader menu - the loader's resident
+; title picture, the copyright lines, its character set and 4 colour palette.
+; Only the caption changes from "VALASSZ JATEKTERET" to "JUKEBOX" and the four
+; entries are the four music tracks of the game.
+;
+; CONTROLS:
+;   UP / DOWN   move the yellow selector - the highlighted track starts at
+;               once (edge triggered, so one tap = one step)
+;   FIRE        restart the highlighted track
+;   ESC         back to the loader menu
+;
+; TRACKS (zx7 blobs decompressed to MUSIC_DATA = $C000 in U3, then played by
+; the loader's resident music mixer):
+;   0  FOCIM ZENE      0-Plasma_Intro.sid.bin.zx7 (loader intro music)
+;   1  MENU ZENE       MUSIC2_DATA_ZX7 - the loader's resident credit music
+;   2  GAME OVER ZENE  1-Outro.sid.bin.zx7
+;   3  BONUS ZENE      4-iced_aliens.sid.bin.zx7 (13803 B when expanded)
+;                      To change the bonus tune: replace that file with the new
+;                      zx7 blob, rebuild and update TRACK_LOOP_TAB if the
+;                      expanded size is different.
+;
+; The music mixer loops a track by itself only from a LOOP record that lands
+; on channel 1, so every pass compares the music pointer with the loop point
+; of the selected track (TRACK_LOOP_TAB) and rewinds it before the parse can
+; run past the expanded data.  The loader restarts its intro and menu tunes
+; earlier than the end of the blob, so the same points are used here.
+;
+; The envelopes are the ones hardcoded in the loader's music interrupt:
+;   FOCIM  (0): CH1/CH2/CH3 release = $16 / 0 / $16, volume $14 / $0C / $10
+;               (the values the player starts with at power-up) - on top of
+;               that every FOCIM start re-writes the loader's MOD_VOLUME2/3
+;               per-note reload constants, exactly like the plasmoid does
+;   MENU   (1): 40 / 0 / 20, $14 / $12 / $04 (the LOAD_CREDIT_MUSIC values)
+;   OVER   (2): 0 / 0 / 0, $14 / $04 / $14
+;   BONUS  (3): the FOCIM envelope
+; A track start rewrites the release values, the ADSR counters and the volume
+; ceilings, so nothing a previous track left behind can change the sound.
+;
+; MEMORY (paging $90 = U0, U1, VID, U3):
+;   $3700-...    code, tables, variables
+;   $8000        stack top (own stack, grows down into U1)
+;   after code   the zx7 music blobs - keep their end below $7F00
+;   $C000-$FFFF  U3 - music decompression target (MUSIC_DATA)
+; ===========================================================================
+
+		org	$3700
+
+		genbinary			; THERE IS NO BASIC HEADER
+
+		jp	MAIN
+
+	TEXT_COUNT	equ	5
+	BOX_HEIGHT	equ	11			; selector frame rows
+	STACK_TOP	equ	$8000
+	MENU_REL_CH1	equ	40			; loader LOAD_CREDIT_MUSIC envelope
+	MENU_REL_CH2	equ	0
+	MENU_REL_CH3	equ	20
+	TRACK_BONUS	equ	3			; index of the BONUS track in the tables
+
+; VOLUME KNOBS - volume ceilings of the BONUS track, one per voice.
+; Valid values follow the mixer's 4-bit DAC: $14, $10, $0C, $08, $04, $00.
+; Loader defaults are CH1 $14, CH2 $0C, CH3 $10; each step down is one
+; `sub 4` decay step less.
+	BONUS_VOL_CH1	equ	$14		; default
+	BONUS_VOL_CH2	equ	$10		; default
+	BONUS_VOL_CH3	equ	$0C		; lowered (default would be $10)
+; RELEASE KNOBS - BONUS track, in steps of the ~1415 Hz ADSR tick (5 steps to
+; silence).  $16 ~ 78 ms (percussive), $150 ~ 1.2 s (long), $0 never decays.
+	BONUS_REL_CH1	equ	$50		; LONG release on CH1 (was $16)
+	BONUS_REL_CH2	equ	$00		; 0 = the voice never fades
+	BONUS_REL_CH3	equ	$50		; short
+	TITLE_START_CNT	equ	$F4C0		; CHx release counter the plasmoid has when its intro
+					;   music starts: the logo resonance counts it down
+					;   (17281 HALTs / 6 IRQ per step) from $FFFF
+	JK_LOGO_Y_START	equ	7		; logo effect window - same as in the loader
+	JK_LOGO_OFFSET_X equ	13
+	JK_LOGO_WIDTH	equ	40
+	JK_LOGO_HEIGHT	equ	46
+	JK_LOGO_ADDR	equ	$8000 + (64 * JK_LOGO_Y_START) + JK_LOGO_OFFSET_X
+
+; ===========================================================================
+; MAIN - the loader's stack and IT vector are saved, then the title screen is
+; built exactly like the loader draws its own menu
+; ===========================================================================
+MAIN:
+		di
+		ld	(LOADER_SP),sp		; save the loader's stack
+		ld	a,($0038)		;   and its IT vector, so ESC gets the
+		ld	(IT_ORIG),a		;   same environment as the first load
+		ld	hl,($0039)
+		ld	(IT_ORIG+1),hl
+		ld	sp,STACK_TOP		; own stack
+		call	CRTC_DISABLE
+		ld	a,1			; 4 colour graphics mode
+		out	($06),a
+		ld	(GR_MODE+1),a
+		xor	a
+		out	($00),a			; black border
+		out	($60),a
+		out	($61),a
+		out	($62),a
+		out	($63),a
+		ld	a,$90			; U0, U1, VID, U3
+		out	($02),a
+		call	CLS
+		ld	hl,TITLE_PIC_ZX7	; the loader's resident title picture
+		ld	de,$8000
+		call	ZX7_DECOMPRESS
+		call	JK_COPYRIGHT
+		call	CRTC_ENABLE
+					; palette: 0 black, 1 white, 2 yellow, 3 magenta
+					; (deliberately swapped against the loader menu)
+		xor	a
+		out	($60),a
+		ld	a,$55
+		out	($61),a
+		ld	a,$54
+		out	($62),a
+		ld	a,$45
+		out	($63),a
+					; plain text colour (clear the patched OR/AND)
+		xor	a
+		ld	(color_and_value_1),a
+		ld	(color_and_value_1+1),a
+		ld	(color_and_value_1+2),a
+		ld	(color_and_value_1+3),a
+		ld	(color_and_value_2),a
+		ld	(color_and_value_2+1),a
+		ld	(color_and_value_2+2),a
+		ld	(color_and_value_2+3),a
+					; caption + the four track names
+		ld	hl,TEXT_TAB
+		ld	b,TEXT_COUNT
+TEXT_LOOP:
+		push	bc
+		ld	c,(hl)			; character row
+		inc	hl
+		ld	b,(hl)			; character column
+		inc	hl
+		push	hl
+		call	RST30DB3
+		pop	hl
+		ld	e,(hl)			; text address
+		inc	hl
+		ld	d,(hl)
+		inc	hl
+		push	hl
+		call	RST30DB2
+		pop	hl
+		pop	bc
+		djnz	TEXT_LOOP
+
+		xor	a
+		ld	(jk_selected),a
+		ld	(jk_keys_prev),a
+		call	DRAW_SELECT
+		call	PLAY_TRACK		; the first track starts right away
+
+; ===========================================================================
+; MENU_LOOP - one pass per interrupt.  The logo animation runs on EVERY
+; interrupt, exactly like in the loader menu.  The music itself is handled by
+; two INDEPENDENT players, selected by the highlighted track:
+;   track 0 (FOCIM ZENE)         -> TITLE_PLAYER
+;   tracks 1-3 (MENU / OVER / BONUS) -> TRACK_PLAYER
+; The keys are edge triggered.
+; ===========================================================================
+MENU_LOOP:
+		halt
+		call	jk_animate_logo		; one step per interrupt (loader menu)
+		ld	a,(jk_selected)
+		or	a
+		jp	z,TITLE_PLAYER		; FOCIM ZENE - its own player
+		jp	TRACK_PLAYER		; MENU / GAME OVER / BONUS
+
+; ===========================================================================
+; TITLE_PLAYER - the main title music.
+;
+; The jukebox voices are ROTATED against the loader's data channels, so the
+; live release switch the loader does on CH3 has to be done on CH1 here (that
+; is how the same voice is reached).  CH2 carries the loader's CH1 (bass) and
+; CH3 the loader's CH2 (melody), see the equates at the top of the file.
+;
+; The music pointer is checked on EVERY pass, because MENU_LOOP already runs
+; at a few milliseconds (the logo effect is the bulk of the frame), not at the
+; interrupt rate - a divider here would step over the $D2xx window.
+;
+;   $D2xx / $40..  CH1 gets the long release $150, volume $14
+;   $E5xx / $80..  CH1 back to the short release $16, volume $10, tune restarts
+;
+; The loader disables its own $D2 check after the restart (it rewrites the
+; operand of that ld a,(nn)); here the byte jk_title_long does the same, so
+; the long-release section is used only during the FIRST pass of the tune.
+; ===========================================================================
+TITLE_PLAYER:
+		ld	a,(jk_title_long)	; already past the restart point once?
+		or	a
+		jp	nz,title_restart
+		ld	a,(MUSICPOS+2)		; the $D240 section switch
+		cp	$D2
+		jp	nz,title_restart
+		ld	a,(MUSICPOS+1)
+		cp	$40
+		jp	c,title_restart		; before $D240
+		ld	bc,ADSR_CH_03_2		; long release from $D240 - CH1
+		ld	(CH1_VOL_RELEASE+1),bc
+		ld	a,$14			; volume $14 (loader: CH3_VOLUME = $14)
+		ld	(CH1_VOLUME+1),a
+title_restart:
+		ld	a,(MUSICPOS+2)		; high byte of the music pointer
+		cp	$E5
+		jp	nz,MENU_KEYS
+		ld	a,(MUSICPOS+1)		; low byte
+		cp	$80
+		jp	c,MENU_KEYS		; the restart point is not reached yet
+		ld	a,1
+		ld	(jk_title_long),a	; latch: no $D240 switch after this
+		ld	bc,ADSR_CH_03		; restart: back to the short release
+		ld	(CH1_VOL_RELEASE+1),bc
+		ld	a,CH3_MASTER		; volume $10 (loader: CH3_VOLUME = $10)
+		ld	(CH1_VOLUME+1),a
+		ld	hl,MUSIC_DATA-1
+		ld	(MUSICPOS+1),hl		; restart the tune
+		jp	MENU_KEYS
+
+; ===========================================================================
+; TRACK_PLAYER - player of the MENU / GAME OVER / BONUS tunes: when the music
+; pointer reaches the loop point of the track, the tune is restarted.  It
+; never touches CH3 and never looks at the title music addresses.
+; ===========================================================================
+TRACK_PLAYER:
+		ld	a,(jk_selected)
+		add	a,a
+		ld	e,a
+		ld	d,0
+		ld	hl,TRACK_LOOP_TAB
+		add	hl,de
+		ld	e,(hl)
+		inc	hl
+		ld	d,(hl)			; DE = loop point
+		ld	hl,(MUSICPOS+1)		; HL = current music pointer
+		ld	a,h
+		cp	d
+		jp	c,MENU_KEYS		; still before the loop point
+		jp	nz,track_rewind
+		ld	a,l
+		cp	e
+		jp	c,MENU_KEYS
+track_rewind:
+		ld	hl,MUSIC_DATA-1
+		ld	(MUSICPOS+1),hl		; restart the tune
+		jp	MENU_KEYS
+
+MENU_KEYS:
+		ld	a,7			; ESC?
+		out	($03),a
+		in	a,($58)
+		bit	3,a
+		jp	z,EXIT_TO_LOADER
+
+		ld	a,8			; UP / DOWN / FIRE
+		out	($03),a
+		in	a,($58)
+		cpl				; 1 = pressed
+		and	$0E
+		ld	c,a			; C = current key mask
+		ld	a,(jk_keys_prev)
+		ld	b,a			; B = previous key mask
+		ld	a,c
+		ld	(jk_keys_prev),a	; store the current mask
+		xor	b			; changed bits
+		and	c			; newly pressed bits
+		bit	1,a			; UP
+		jp	nz,MOVE_UP
+		bit	2,a			; DOWN
+		jp	nz,MOVE_DOWN
+		bit	3,a			; FIRE
+		jp	nz,RESTART_TRACK
+		jp	MENU_LOOP
+
+MOVE_UP:
+		ld	e,$FF			; -1
+		jp	MOVE_ITEM
+MOVE_DOWN:
+		ld	e,1			; +1
+MOVE_ITEM:
+		ld	a,(jk_selected)
+		add	a,e
+		cp	4
+		jp	nc,MENU_LOOP		; out of range: keep the selection
+		push	af			; keep the new index: DRAW_SELECT uses B
+		call	DRAW_SELECT		; erase the old frame
+		pop	af
+		ld	(jk_selected),a
+		call	DRAW_SELECT		; draw the new frame
+		call	PLAY_TRACK		; start the highlighted track
+		jp	MENU_LOOP
+
+RESTART_TRACK:
+		call	PLAY_TRACK
+		jp	MENU_LOOP
+
+; ===========================================================================
+; EXIT_TO_LOADER - stop the mixer, restore the loader environment, back to
+; the menu
+; ===========================================================================
+EXIT_TO_LOADER:
+		call	JK_RESTORE_LOADER_VOL	; the loader relies on logo_END's values
+		call	STOP_MUSIC_MIXER
+		ld	a,(IT_ORIG)		; restore the loader IT vector
+		ld	($0038),a
+		ld	hl,(IT_ORIG+1)
+		ld	($0039),hl
+		ld	sp,(LOADER_SP)		; and the loader stack
+		jp	PROGRAM_LOADER
+
+; ===========================================================================
+; DRAW_SELECT - XOR the yellow selector frame of the highlighted item
+;   in:  (jk_selected)
+;   table entry: dw vram address, db width in bytes, db row step
+; ===========================================================================
+DRAW_SELECT:
+		ld	a,(jk_selected)
+		add	a,a
+		add	a,a			; 4 bytes per entry
+		ld	e,a
+		ld	d,0
+		ld	hl,BOX_TAB
+		add	hl,de
+		ld	e,(hl)
+		inc	hl
+		ld	d,(hl)			; DE = frame top left in video ram
+		inc	hl
+		ld	a,(hl)			; frame width
+		ld	(BOXW+1),a
+		inc	hl
+		ld	a,(hl)			; row step (low byte only)
+		ld	(BOXSTEP+1),a
+		ex	de,hl			; HL = video ram position
+		ld	c,BOX_HEIGHT
+BOX_LOOP:
+	BOXW	ld	b,32			; columns (self-modified)
+BOX_XOR:
+		ld	a,(hl)
+		cpl
+		ld	(hl),a
+		inc	hl
+		djnz	BOX_XOR
+	BOXSTEP	ld	de,32			; row step (self-modified)
+		add	hl,de
+		dec	c
+		jp	nz,BOX_LOOP
+		ret
+
+; ===========================================================================
+; JK_COPYRIGHT - the loader's credit block plus the extra credits, five lines
+; CENTRED on the 34 column text area (row 19-23).  RST30DB3 takes B = column,
+; C = row; the loader draws its own three lines at rows 21/22/23.
+; Centring: column = (34 - length) / 2.
+; ===========================================================================
+JK_COPYRIGHT:
+		ld	a,$07			; extra colour, same as the loader routine
+		ld	(color_and_value_1),a
+		ld	(color_and_value_1+1),a
+		ld	(color_and_value_1+2),a
+		ld	(color_and_value_1+3),a
+		ld	(color_and_value_2),a
+		ld	(color_and_value_2+1),a
+		ld	(color_and_value_2+2),a
+		ld	(color_and_value_2+3),a
+		ld	bc,$0413		; row 19, column 4 - 26 chars
+		call	RST30DB3
+		ld	de,COPYRIGHT_1
+		call	RST30DB2
+		ld	bc,$0614		; row 20, column 6 - 22 chars
+		call	RST30DB3
+		ld	de,COPYRIGHT_2
+		call	RST30DB2
+		ld	bc,$0515		; row 21, column 5 - 23 chars
+		call	RST30DB3
+		ld	de,jk_cop3
+		call	RST30DB2
+		ld	bc,$0616		; row 22, column 6 - 22 chars
+		call	RST30DB3
+		ld	de,jk_cop4
+		call	RST30DB2
+		ld	bc,$0417		; row 23, column 4 - 25 chars
+		call	RST30DB3
+		ld	de,jk_cop5
+		call	RST30DB2
+		ret
+
+; ===========================================================================
+; JK_RESTORE_LOADER_VOL - MOD_VOLUME1/2/3 are the loader's SHARED per-note
+; volume constants ($14 / $0C / $10 as logo_END leaves them).  Neither the
+; loader's menu music nor the other jukebox tracks define their own values, so
+; they must be put back before any other track starts and before returning to
+; the loader - otherwise a note-on would reload the previous track's volume and
+; one voice drops out.  The FOCIM track overrides them afterwards, because its
+; voices are rotated against the loader's data channels.
+; ===========================================================================
+JK_RESTORE_LOADER_VOL:
+		ld	a,MASTER_VOLUME_CH1
+		ld	(MOD_VOLUME1+1),a
+		ld	a,MASTER_VOLUME_CH2
+		ld	(MOD_VOLUME2+1),a
+		ld	a,MASTER_VOLUME_CH3
+		ld	(MOD_VOLUME3+1),a
+		ret
+
+; ===========================================================================
+; PLAY_TRACK - stop the mixer, load the per-track envelope, expand the zx7
+; blob of the highlighted track into MUSIC_DATA and start the player
+; ===========================================================================
+PLAY_TRACK:
+		ld	a,(jk_selected)
+		add	a,a
+		ld	e,a
+		ld	d,0
+		ld	hl,TRACK_TAB
+		add	hl,de
+		ld	e,(hl)
+		inc	hl
+		ld	d,(hl)			; DE = zx7 source of the track
+		call	STOP_MUSIC_MIXER
+		push	de			; the envelope block reuses DE
+					; envelope of the selected track from ENV_TAB
+		ld	a,(jk_selected)
+		ld	e,a
+		add	a,a
+		add	a,a
+		add	a,a			; A = index * 8
+		add	a,e			; A = index * 9 (9 bytes per entry)
+		ld	e,a
+		ld	d,0
+		ld	hl,ENV_TAB
+		add	hl,de			; HL -> envelope entry
+		ld	e,(hl)
+		inc	hl
+		ld	d,(hl)			; DE = CH1 release
+		inc	hl
+		ld	(CH1_VOL_RELEASE+1),de
+		ld	(CH1_VOL_RELEASE_CNT+1),de
+		ld	e,(hl)
+		inc	hl
+		ld	d,(hl)			; DE = CH2 release
+		inc	hl
+		ld	(CH2_VOL_RELEASE+1),de
+		ld	(CH2_VOL_RELEASE_CNT+1),de
+		ld	e,(hl)
+		inc	hl
+		ld	d,(hl)			; DE = CH3 release
+		inc	hl
+		ld	(CH3_VOL_RELEASE+1),de
+		ld	(CH3_VOL_RELEASE_CNT+1),de
+		ld	a,(hl)			; CH1 volume ceiling
+		ld	(CH1_VOLUME+1),a
+		inc	hl
+		ld	a,(hl)			; CH2 volume ceiling
+		ld	(CH2_VOLUME+1),a
+		inc	hl
+		ld	a,(hl)			; CH3 volume ceiling
+		ld	(CH3_VOLUME+1),a
+		call	JK_RESTORE_LOADER_VOL	; loader defaults for the per-note reloads
+		ld	a,(jk_selected)		; per-track volume override
+		cp	TRACK_BONUS
+		jp	nz,jk_vol_done
+		ld	a,BONUS_VOL_CH1		; BONUS: per-voice ceilings, mask + reload
+		ld	(CH1_VOLUME+1),a
+		ld	(MOD_VOLUME1+1),a
+		ld	a,BONUS_VOL_CH2
+		ld	(CH2_VOLUME+1),a
+		ld	(MOD_VOLUME2+1),a
+		ld	a,BONUS_VOL_CH3
+		ld	(CH3_VOLUME+1),a
+		ld	(MOD_VOLUME3+1),a
+jk_vol_done:
+		ld	a,(jk_selected)		; the main title music starts exactly like
+		or	a			;   the plasmoid intro - nothing a previous
+		jp	nz,jk_env_done		;   track left behind may survive
+		call	JK_PLASMOID_START_STATE
+jk_env_done:		pop	de			; DE = zx7 source again
+		jp	PLAY_GO
+
+PLAY_GO:
+		push	de
+		pop	hl			; HL = zx7 source
+		ld	de,MUSIC_DATA
+		ld	a,$B0			; U0, U1, U2, U3 - the intro
+		out	($02),a			;   decompresses with the same paging
+		call	ZX7_DECOMPRESS
+		ld	a,$90			; U0, U1, VID, U3 back for the video
+		out	($02),a
+		call	START_MUSIC_MIXER
+		ret
+
+; ===========================================================================
+; JK_PLASMOID_START_STATE - rebuild the music state the plasmoid has when its
+; intro (FOCIM) music starts.  This block is a 1:1 copy of the loader's
+; logo_END routine (the code that runs right before the loader intro music is
+; started), so the two playbacks begin from the very same bytes:
+;
+;   CH1/CH2/CH3 release  $16 / 0 / $16
+;   CH1/CH2/CH3 volume   $14 / $0C / $10
+;   release COUNTERS     $F4C0 on all three channels
+;   MOD_VOLUME2/3        $0C / $10  (per-note volume reload)
+;
+; The counters matter: a counter of 0 makes the ADSR decrement wrap to $FFFF,
+; so the very first note of a channel would ring for ~46 s before its first
+; volume step.  $F4C0 is what the loader leaves behind, so it is copied here.
+; The phase accumulators, the music pointer, the BPM divider and the duration
+; divider are set by STOP/START_MUSIC_MIXER, so they need no handling here.
+; Called for the FOCIM track only.
+; ===========================================================================
+JK_PLASMOID_START_STATE:
+		xor	a
+		ld	(jk_title_long),a	; the tune starts its first pass
+		ld	bc,ADSR_CH_03		; CH1 = the loader's CH3 -> release $16
+		ld	(CH1_VOL_RELEASE+1),bc
+		ld	bc,ADSR_CH_01		; CH2 = the loader's CH1 -> release $16
+		ld	(CH2_VOL_RELEASE+1),bc
+		ld	bc,ADSR_CH_02		; CH3 = the loader's CH2 -> release 0
+		ld	(CH3_VOL_RELEASE+1),bc
+		ld	a,CH3_MASTER		; volume ceilings, rotated the same way
+		ld	(CH1_VOLUME+1),a
+		ld	(MOD_VOLUME1+1),a	; per-note reload of CH1 volume
+		ld	a,CH1_MASTER
+		ld	(CH2_VOLUME+1),a
+		ld	(MOD_VOLUME2+1),a	; per-note reload of CH2 volume
+		ld	a,CH2_MASTER
+		ld	(CH3_VOLUME+1),a
+		ld	(MOD_VOLUME3+1),a	; per-note reload of CH3 volume
+		ld	bc,TITLE_START_CNT	; release counters left by the loader logo
+		ld	(CH1_VOL_RELEASE_CNT+1),bc
+		ld	(CH2_VOL_RELEASE_CNT+1),bc
+		ld	(CH3_VOL_RELEASE_CNT+1),bc
+		ret
+
+; ===========================================================================
+; JK_ANIMATE_LOGO - own copy of the loader logo effect.  The palette is never
+; touched here: colours 2 and 3 keep the deliberately swapped jukebox values
+; for the whole run, so the captions and the picture never change shade.
+; ===========================================================================
+jk_animate_logo:
+		ld	a,(jk_plasma_timer)
+		inc	a
+		ld	(jk_plasma_timer),a
+		and	3			; 0..3 pixel offset of the effect
+		ld	c,a
+		ld	b,0
+		ld	hl,JK_LOGO_ADDR
+		add	hl,bc
+		ld	b,JK_LOGO_HEIGHT
+		ld	de,64 - JK_LOGO_WIDTH
+jk_anim_y:
+		ld	c,b
+		ld	b,JK_LOGO_WIDTH / 4	; every 4th byte only
+jk_anim_x:
+		ld	a,(hl)
+		or	a
+		jp	z,jk_anim_skip		; background (0) is left alone
+		ld	a,(hl)
+		rrca
+		rrca
+		rrca
+		rrca
+		ld	(hl),a
+jk_anim_skip:
+		inc	hl
+		inc	hl
+		inc	hl
+		inc	hl
+		djnz	jk_anim_x
+		add	hl,de
+		ld	b,c
+		djnz	jk_anim_y
+		ret
+
+; ===========================================================================
+; DATA
+; ===========================================================================
+	TEXT_TAB:
+		db	9,14			; row, column
+		dw	jk_txt0			; "JUKEBOX"
+		db	12,12
+		dw	jk_txt1			; "FOCIM ZENE"
+		db	13,12
+		dw	jk_txt2			; "MENU ZENE"
+		db	14,10
+		dw	jk_txt3			; "GAME OVER ZENE"
+		db	15,12
+		dw	jk_txt4			; "BONUS ZENE"
+
+	BOX_TAB:
+		dw	$9B4F			; item 0 frame (video ram, row 109, byte 15)
+		db	32,32			; width, row step (64 - width)
+		dw	$9DCF			; item 1
+		db	32,32
+		dw	$A04F			; item 2
+		db	32,32
+		dw	$A2CF			; item 3
+		db	32,32
+
+; envelope table - 9 bytes per track: three release words (CH1, CH2, CH3)
+; followed by the three volume ceilings (CH1, CH2, CH3)
+;	 0 title  $16/0/$16   $14/$0C/$10  (loader startup envelope)
+;	 1 menu   40/0/20     $14/$12/$04  (loader LOAD_CREDIT_MUSIC)
+;	 2 over   0/0/0       $14/$04/$14  (game over envelope)
+;  3 bonus  releases from BONUS_REL_CH1/2/3, volumes from BONUS_VOL_CH1/2/3
+; A track start rewrites the release values, the ADSR counters and the volume
+; ceilings, so nothing a previous track left behind can change the sound.
+; The FOCIM track goes further: JK_PLASMOID_START_STATE rebuilds the whole
+; plasmoid intro state (including the loader's MOD_VOLUME2/3 reload values).
+; The FOCIM track copies the loader intro's live channel change, applied to CH1
+; (the loader applies it to CH3 - the jukebox voices are rotated): from $D240
+; CH1 gets the long release ($150, volume $14) and returns to $16 / $10 at the
+; restart.  CH2 and CH3 are never changed at run time.
+; CH2 carries the loader's CH1 (bass) and CH3 the loader's CH2 (melody).
+	ENV_TAB:
+		dw	ADSR_CH_03,ADSR_CH_01,ADSR_CH_02
+		db	CH3_MASTER,CH1_MASTER,CH2_MASTER
+		dw	MENU_REL_CH1,MENU_REL_CH2,MENU_REL_CH3
+		db	$14,$12,$04
+		dw	0,0,0
+		db	$14,$04,$14
+		dw	BONUS_REL_CH1,BONUS_REL_CH2,BONUS_REL_CH3
+		db	MASTER_VOLUME_CH1,MASTER_VOLUME_CH2,MASTER_VOLUME_CH3
+
+	TRACK_TAB:
+		dw	jk_mus_title
+		dw	MUSIC2_DATA_ZX7
+		dw	jk_mus_over
+		dw	jk_mus_bonus
+
+; loop points; the loader restarts its intro tune at $E580 and its menu tune
+; at $E5A0 (both before the end of the blob), the other two at their end
+;  0 title  $C000+9600  -> $E580   (loader intro loop point)
+;  1 menu   $C000+9632  -> $E5A0   (loader menu loop point)
+;	2 over   $C000+1504  -> $C5E0   (end of 1-Outro.sid.bin.zx7)
+;	3 bonus  $C000+13803 -> $F5EB   (end of 4-iced_aliens.sid.bin.zx7)
+	TRACK_LOOP_TAB:
+		dw	$E580,$E5A0,$C5E0,$F5EB
+
+	jk_txt0:	db	"JUKEBOX",0
+	jk_txt1:	db	"FŐCÍM ZENE",0
+	jk_txt2:	db	"MENÜ ZENE",0
+	jk_txt3:	db	"GAME OVER ZENE",0
+	jk_txt4:	db	"BONUS ZENE",0
+	jk_cop3:	db	"Michal Brzeski (Michu),",0
+	jk_cop4:	db	"Ronny Engmann (dalezy)",0
+	jk_cop5:	db	"and Thomas Mogensen (DRAX)",0
+
+	jk_selected:	db	0
+	jk_keys_prev:	db	0
+	jk_plasma_timer: db	0			; logo effect offset counter
+	jk_title_long:	db	0			; 1 = the $D240 section is already done
+	LOADER_SP:	dw	0
+	IT_ORIG:	dw	0
+
+; --- zx7 music blobs (must stay below $7F00: the stack grows down from $8000)
+	jk_mus_title:	incbin	"0-Plasma_Intro.sid.bin.zx7"
+	jk_mus_over:	incbin	"1-Outro.sid.bin.zx7"
+	jk_mus_bonus:	incbin	"4-iced_aliens.sid.bin.zx7"
+
+		end
