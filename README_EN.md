@@ -23,7 +23,7 @@ github_release/
 │   ├── 2025/                # lovebyte, toad2025, xbasic-basicinvaders,
 │   │                        # xbasic-dimensionloop
 │   └── 2026/                # arok-demo-2026, buek-demo, plasmoid-arcade,
-│                            # plasmoid3d, stmf-player
+│                            # plasmoid3d, stmf-player, zoomscroll
 └── HT1080Z/                 # HT-1080Z projects
     ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
     │                        # pt3-player, sid-player-hw, sid-player-sw
@@ -141,6 +141,12 @@ github_release/
   - Build: `TVC_SAA_STMF_PLAYER.cas`
   - Tunes: `Popcorn.stmf.bin`, `04 - Arcane-Zone-Part-2-ZX-AAA-Demo-Compo-2013-2-.bin`
   - Notes: `olvassel.txt` (tracker: https://saa1099tracker.borik.net/)
+
+- **`TVC/2026/zoomscroll/`** – ZOOMSCROLL: vertical zoom + sine scroll POC for a standard 64K machine (GRAPHICS 16, linebank, per-scanline accuracy)
+  - Sources: `src/zoomscroll.dt80asm` + `src/lbstage.inc`, `src/lbwait.inc`, `src/music.inc`
+  - Assets: `src/music.bin`, `src/sintab.bin`, `src/tex.bin`, `src/title.zx7`
+  - Build: TVC Developer Tool (BASIC header, `org 6639`) – no separate build script / sjasmplus
+  - Build output: `build/ZOOMSCROLL.CAS` (15 673 bytes)
 
 ---
 

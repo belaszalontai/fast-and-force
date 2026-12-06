@@ -23,7 +23,7 @@ github_release/
 │   ├── 2025/                # lovebyte, toad2025, xbasic-basicinvaders,
 │   │                        # xbasic-dimensionloop
 │   └── 2026/                # arok-demo-2026, buek-demo, plasmoid-arcade,
-│                            # plasmoid3d, stmf-player
+│                            # plasmoid3d, stmf-player, zoomscroll
 └── HT1080Z/                 # HT-1080Z projektek
     ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
     │                        # pt3-player, sid-player-hw, sid-player-sw
@@ -141,6 +141,12 @@ github_release/
   - Kész: `TVC_SAA_STMF_PLAYER.cas`
   - Zenék: `Popcorn.stmf.bin`, `04 - Arcane-Zone-Part-2-ZX-AAA-Demo-Compo-2013-2-.bin`
   - Leírás: `olvassel.txt` (tracker: https://saa1099tracker.borik.net/)
+
+- **`TVC/2026/zoomscroll/`** – ZOOMSCROLL: függőleges zoom + szinusz scroll POC normál 64k gépre (GRAPHICS 16, linebank, TV-soronkénti pontosság)
+  - Forrás: `src/zoomscroll.dt80asm` + `src/lbstage.inc`, `src/lbwait.inc`, `src/music.inc`
+  - Assetek: `src/music.bin`, `src/sintab.bin`, `src/tex.bin`, `src/title.zx7`
+  - Build: TVC Developer Tool (BASIC header, `org 6639`) – nincs külön build script/sjasmplus
+  - Kész: `build/ZOOMSCROLL.CAS` (15 673 bájt)
 
 ---
 

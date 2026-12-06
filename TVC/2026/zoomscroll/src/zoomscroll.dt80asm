@@ -1,0 +1,1057 @@
+; ===========================================================================
+; ZOOMSCROLL - TVC vertical zoom + sine scroll POC                (2026-11-28)
+; ---------------------------------------------------------------------------
+; GRAPHICS 16 (128 x 240, 16 colours, 2 pixels per byte, 64 bytes per
+; scan row).  The picture is 128 pixels wide, so every pixel is twice as
+; wide as in GRAPHICS 4 on the same screen.
+; STANDARD 64K TVC, ONE VIDEO PAGE (no 64k+ required).
+;
+; With R9 = 0 one video page can address only 64 unique scanlines (one
+; 64 byte row in the first quarter of each 256 byte CRTC block).  The
+; big frame uses rows 50..63, so the source is a 50 line tall,
+; vertically seamless tile.  The tile repeats every 50 TV scanlines.
+; lines.  A full-screen 256 line image with 1 line precision would need
+; the four video pages of a 64k+ machine.
+;
+; The effect: deep vertical zoom (about 1.1x .. 7.8x) and a slow
+; sinusoidal vertical scroll (a 28/256 row per frame drift plus a +-3 row
+; sine wave), 50 frames per second.  The plasma texture uses all 16
+; colours; the 50 line tile loops without a jump.
+;
+; DEMO STRUCTURE:
+;   1. the music starts and the screen goes black
+;   2. the title picture is zx7 decoded straight into the video page, so
+;      it builds up top to bottom while the music keeps playing
+;   3. the picture is held until HOLD_FRAMES (13.5 s from the music
+;      start), then the page is wiped (the music never stops)
+;   4. the linebank zoomscroll effect takes over and runs for ever
+;
+; WHY IT IS LINE-EXACT:
+;   The 6845 CRTC is switched to R9 = 0 / R4 = 0, so one character row is
+;   exactly one TV scanline.  In that mode the start address registers
+;   R12/R13 can be rewritten during the horizontal retrace of every line,
+;   therefore every scanline may show any of the 64 page rows (0..49 carry
+;   the picture, 50..63 are zero for the big frame).  A short
+;   cycle-counted loop (200 T-states per line) writes the next line's
+;   address from the LT table and the horizontal shift (CRTC R2) from the
+;   HS table, so the picture waves horizontally as well as scrolling.
+;   The frame is synchronised to the CRTC cursor flag (port $59 bit 4),
+;   so the loop stays locked to the raster.
+;   This is the "linebank" technique KKS2003 used in his TVC demos.
+;
+; The mapping table LT is rebuilt in the vertical blanking of every frame:
+;   step = 128 + (3/4) * sin(phase2)     (8.8; step 33..224 -> 1.1x..7.8x)
+;   scroll = drift + sin(phase1)*6      (8.8 source rows, +-3 rows)
+;   acc = 128*256 + scroll - 118*step   (zoom around screen line 118)
+;   LT[y] = (acc + y*step) >> 8; acc is first reduced modulo one tile
+;   period (50 rows), so the 16 bit counter can never overflow, and the
+;   THI/TLO tables map any counter value to MA = (counter mod 50) * 64
+;   (the 50 row tile wraps seamlessly).
+; The 16 bit phases advance by 128 per frame, so one sine period is
+; 512 frames = 10.24 seconds.
+;
+; Memory map (paging $90 = U0, U1, VID, U3):
+;   $19EF-$1E38  BASIC header + this program + variables (U0)
+;   $2000-$20FF  exact signed sine table (U0)
+;   $2100-$2BFF  packed music data (U0)
+;   $3000-$3FFF  music player code + variables (U0)
+;   $4000-$4C7F  packed 50-row texture source (U1)
+;   $4C80-$4D8F  zx7 decompressor (U1)
+;   $4D90-$5692  title picture, zx7 compressed, 15360 bytes unpacked (U1)
+;   $8000-$BFFF  video RAM: rows 0..49 picture, rows 50..63 zero (VID)
+;   $C000-$C5FF  THI / TLO / TBK / LT / HS tables (U3)
+;   $C700-$C8FF  118*step lookup table (U3)
+;   $2000-$20FF  exact signed sine table (U0)
+;   $FF00        stack (U3)
+;
+; ESC (keyboard row 7, bit 3) is scanned inside the frame IRQ (bottom
+; blanking); the main program polls V_ESC and exits back to BASIC.
+; ===========================================================================
+
+; --- video / tables --------------------------------------------------------
+VID_BASE        equ     $8000
+SCRATCH         equ     $C000
+THI             equ     SCRATCH                 ; T -> R12 (high byte of row*64)
+TLO             equ     SCRATCH+$100            ; T -> R13 (low byte of row*64)
+TBK             equ     SCRATCH+$200            ; timing filler table (unused)
+LT              equ     SCRATCH+$300            ; screen line -> texture row T
+P0              equ     SCRATCH+$400            ; (unused: G16 has no palette)
+ZERO            equ     SCRATCH+$500            ; 256 zeros (unused here)
+HS              equ     SCRATCH+$600            ; screen line -> R2 (horizontal shift)
+SINTAB          equ     $2000                   ; 256 exact signed sine values
+CENTER_TAB      equ     $C700                   ; 256 words: i*118 (step 0..255)
+STACK_TOP       equ     $FF00
+
+TEX_SRC         equ     $4000                   ; 3.2 KB packed 50-row tile in U1
+ZX7_ORG         equ     $4C80                   ; zx7 decompressor + title, U1
+MUSIC_SRC       equ     $2100                   ; packed music data (U0)
+PLAYER_ORG      equ     $3000                   ; music player code + vars (U0)
+
+ACTIVE_ROWS     equ     50                      ; picture rows; 50..63 are black
+HOLD_FRAMES     equ     675                     ; 16 bit: effect at 13.5 s (50 Hz)
+HS_AMP          equ     4                       ; horizontal wave amplitude (char cells)
+R2_BASE         equ     75                      ; CRTC R2 = horizontal sync position
+HS_STEP         equ     2                       ; wave phase step per frame
+NL              equ     236                     ; visible picture lines
+MA_IRQ          equ     50*64                   ; next frame IRQ cell
+MA_SYNC         equ     62*64                   ; cursor sync cell
+MA_BLACK        equ     63*64                   ; blanking start cell (do not change:
+                                                ; it also times the next frame IRQ)
+
+; --- CRTC register helper --------------------------------------------------
+                macro   CRTC reg, val
+                ld      a,reg
+                out     ($70),a
+                ld      a,val
+                out     ($71),a
+                endm
+
+; ===========================================================================
+; PROGRAM ENTRY
+; ===========================================================================
+                org     6639                    ; TVC program start
+
+                ; { BASIC header
+                db      $0F,$0A,$00,$DD
+                db      ' USR'
+                db      $96
+                db      '6659'
+                db      $95,$FF
+                db      0,0,0,0,0
+                ; }
+                jp      MAIN
+
+; ===========================================================================
+; MAIN - mode, paging, music, title picture, then the linebank effect
+; ===========================================================================
+MAIN:
+                ld      (SAVED_SP),sp           ; the BASIC stack, the exit returns on it
+                ld      c,2
+                rst     $30
+                db      $04                     ; set VMODE: GRAPHICS 16
+
+                di
+                ld      a,($38)                 ; save the system's IM1 vector
+                ld      (SAVED_IRQ),a
+                ld      hl,($39)
+                ld      (SAVED_IRQ+1),hl
+                ld      a,$90
+                out     ($02),a                 ; U0, U1, VID, U3
+                ld      sp,STACK_TOP            ; own stack before the first call
+
+                ; music player (demo 2, 50 Hz tick from the IRQ)
+                ld      a,2
+                ld      (V_P06),a               ; G16 base for port $06
+                call    music_init
+
+                ; G16 has no palette: the colours are in the pixel data
+                xor     a
+                out     ($00),a                 ; black border
+                call    CRTC_DEF                ; standard 240 line screen
+
+                ; own 50 Hz CRTC interrupt handler
+                ld      a,$C3
+                ld      ($38),a
+                ld      hl,IRQ
+                ld      ($39),hl
+                im      1
+                ld      a,236
+                call    IRQ_LINE                ; frame IRQ at line 236
+                ei                              ; the music starts here
+
+                call    CLR_PAGE                ; black screen while booting
+                call    INIT_TABLES             ; linebank tables (screen is black)
+
+                ; --- phase 1: title picture, zx7 decoded into the video page --
+                ld      hl,TITLE_ZX7
+                ld      de,VID_BASE
+                call    ZX7_DECOMPRESS          ; builds up while the music plays
+
+                ; --- hold the title: the effect comes in at HOLD_FRAMES ------
+                ; HOLD_FRAMES counts from the music start (V_FRAME), so the
+                ; switch lands on a fixed point of the tune, no matter how
+                ; long the zx7 decoding took.
+.hold:
+                halt
+                ld      a,(V_ESC)               ; the ESC scan runs in the frame IRQ
+                or      a
+                jp      nz,EXIT
+                ld      hl,(V_FRAME)
+                ld      de,HOLD_FRAMES
+                or      a
+                sbc     hl,de
+                jp      c,.hold
+
+                ; --- phase 2: wipe the picture, load the effect tile ---------
+                call    LOAD_TEXTURE
+
+                ; --- phase 3: linebank zoomscroll effect for ever -----------
+                call    LB_START
+                jp      MAIN_LOOP
+
+MAIN_LOOP:
+                halt                            ; the frame IRQ does all the work
+                ld      a,(V_ESC)
+                or      a
+                jp      z,MAIN_LOOP             ; no ESC yet: wait for the next frame
+                jp      EXIT
+
+; ===========================================================================
+; CHECK_ESC - keyboard scan, called from the frame IRQ in the bottom blanking,
+; where the raster loop leaves ~3000 T free.  On ESC it latches V_ESC, drops
+; the raster hook and puts the CRTC back to the standard 240 line screen, so
+; the main program can leave cleanly.  Uses AF only.
+; ===========================================================================
+CHECK_ESC:
+                ld      a,(V_ESC)
+                or      a
+                ret     nz                      ; already latched
+                ld      a,7
+                out     ($03),a                 ; keyboard row 7
+                in      a,($58)
+                bit     3,a                     ; ESC (active low)
+                ret     nz
+                ld      a,1
+                ld      (V_ESC),a               ; tell the main program
+                ld      hl,NOHOOK
+                ld      (V_HOOK),hl             ; no raster from the next frame on
+                CRTC    9,3                     ; 4 scanlines per character row
+                CRTC    4,77                    ; 78 rows per frame
+                CRTC    5,0                     ; no vertical adjust
+                CRTC    6,60                    ; 60 displayed rows = 240 lines
+                CRTC    7,66                    ; vertical sync position
+                CRTC    12,0                    ; start address 0
+                CRTC    13,0
+                CRTC    14,$0E                  ; frame IRQ at the end of line 236
+                CRTC    15,$FF
+                CRTC    10,0
+                CRTC    11,0
+                ret
+
+; ===========================================================================
+; EXIT - back to BASIC: system IM1 vector, GRAPHICS 4 mode, BASIC stack
+; ===========================================================================
+EXIT:
+                di                              ; no interrupt during the switch
+                ld      a,(SAVED_IRQ)           ; the system's IM1 vector back
+                ld      ($38),a
+                ld      hl,(SAVED_IRQ+1)
+                ld      ($39),hl
+                ld      a,2
+                out     ($06),a                 ; volume 0: no stuck note on the way out
+                ld      sp,(SAVED_SP)           ; the BASIC stack: $50 keeps U1 mapped,
+                                                ; the $FF00 stack would fall into the ROM
+                ld      a,$50
+                out     ($02),a                 ; U0, U1, VID, SYS
+                ei                              ; the ROM call needs interrupts
+                jp      EXIT_ROM                ; the call itself runs in U1
+
+; ===========================================================================
+; CLR_PAGE - fill the whole video page with black G16 pixels ($00)
+; ===========================================================================
+CLR_PAGE:
+                ld      hl,VID_BASE
+                ld      de,VID_BASE+1
+                ld      bc,$3FFF
+                ld      (hl),$00
+                ldir
+                ret
+
+; ===========================================================================
+; LOAD_TEXTURE - expand the packed 50-row tile to the video page.
+; CRTC R9=0 maps line T to $8000 + T*256, so each packed 64 byte
+; tile row is copied to the start of a 256 byte block.  Rows 50..63
+; are read by the big frame during the blanking, so the page is first
+; filled with $00 (black G16 pixels) - that way the big frame
+; and the unused page areas stay black, like the border.
+; ===========================================================================
+LOAD_TEXTURE:
+                ; fill the whole 16 KB video page with black pixels
+                ld      hl,VID_BASE
+                ld      de,VID_BASE+1
+                ld      (hl),$00
+                ld      bc,$3FFF
+                ldir
+
+                ; copy ACTIVE_ROWS packed rows (64 bytes each), 256 byte stride
+                ld      hl,TEX_SRC
+                ld      de,VID_BASE
+                ld      b,ACTIVE_ROWS
+.row:
+                push    bc
+                ld      bc,64
+                ldir
+                ex      de,hl
+                ld      bc,192
+                add     hl,bc
+                ex      de,hl
+                pop     bc
+                djnz    .row
+                ret
+
+; ===========================================================================
+; INIT_TABLES - THI/TLO/TBK/LT zeroing, HS wave table, 118*step, 75*step
+; ===========================================================================
+INIT_TABLES:
+                ; counter 0..255 -> R12/R13: MA = (counter mod 50) * 64
+                ; The counter is reduced modulo 50 in FRAME, but the table
+                ; covers the whole 0..255 range, so any value wraps into the
+                ; 50 row tile - that makes the picture seamless.
+                ld      hl,THI
+                ld      de,TLO
+                ld      c,0
+.it1:
+                ld      a,c
+.it_m:
+                cp      ACTIVE_ROWS
+                jp      c,.it_r
+                sub     ACTIVE_ROWS
+                jp      .it_m
+.it_r:
+                ld      b,a                     ; B = tile row 0..49
+                srl     a
+                srl     a
+                ld      (hl),a                  ; THI[v] = row >> 2
+                ld      a,b
+                and     3
+                rrca
+                rrca
+                ld      (de),a                  ; TLO[v] = (row & 3) << 6
+                inc     hl
+                inc     de
+                inc     c
+                jp      nz,.it1
+
+                ; TBK / LT / ZERO = 0 (TBK is only a timing filler here)
+                ld      hl,TBK
+                ld      de,TBK+1
+                ld      bc,$03FF
+                ld      (hl),0
+                ldir
+
+                ; HS[v] = R2_BASE + SINTAB[v]*HS_AMP/128  (horizontal wave)
+                ld      ix,HS
+                ld      de,SINTAB
+                ld      b,0
+.hs1:
+                ld      a,(de)
+                inc     de
+                ld      c,a
+                rla
+                sbc     a,a
+                ld      h,a
+                ld      l,c                     ; HL = signed sine
+                sra     h
+                rr      l                       ; /2
+                sra     h
+                rr      l                       ; /4
+                sra     h
+                rr      l                       ; /8
+                sra     h
+                rr      l                       ; /16
+                sra     h
+                rr      l                       ; /32 = sine*4/128
+                ld      a,l
+                add     a,R2_BASE
+                ld      (ix+0),a
+                inc     ix
+                djnz    .hs1
+
+                ; CENTER_TAB[i] = i * 118 (i = step 0..255)
+                ld      hl,CENTER_TAB
+                ld      de,0
+                ld      b,0
+.it2:
+                ld      (hl),e
+                inc     hl
+                ld      (hl),d
+                inc     hl
+                push    hl
+                ld      hl,118
+                add     hl,de
+                ex      de,hl
+                pop     hl
+                djnz    .it2
+
+                ld      hl,HS
+                ld      (lb_hsptr),hl
+                ld      hl,FRAME
+                ld      (lb_frame),hl
+                xor     a
+                ld      (lb_mode),a
+                ret
+
+; ===========================================================================
+; CRTC_DEF - standard TVC CRTC values (240 lines, IRQ at line 236)
+; ===========================================================================
+CRTC_DEF:
+                ld      hl,CRTC_TAB
+                ld      b,16
+                ld      c,0
+.cd1:
+                ld      a,c
+                out     ($70),a
+                ld      a,(hl)
+                out     ($71),a
+                inc     hl
+                inc     c
+                djnz    .cd1
+                ret
+CRTC_TAB:
+                db      99,64,75,50,77,2,60,66,0,3,3,3,0,0,$0E,$FF
+
+; ===========================================================================
+; IRQ_LINE - program the raster interrupt to the end of TV line A (0..239)
+; ===========================================================================
+IRQ_LINE:
+                ld      b,a
+                and     3
+                ld      c,a
+                ld      a,b
+                rrca
+                rrca
+                and     $3F
+                ld      b,a
+                rrca
+                rrca
+                and     $C0
+                or      63
+                ld      l,a
+                ld      a,b
+                rrca
+                rrca
+                and     $0F
+                ld      h,a
+                di
+                ld      a,14
+                out     ($70),a
+                ld      a,h
+                out     ($71),a
+                ld      a,15
+                out     ($70),a
+                ld      a,l
+                out     ($71),a
+                ld      a,10
+                out     ($70),a
+                ld      a,c
+                out     ($71),a
+                ld      a,11
+                out     ($70),a
+                ld      a,c
+                out     ($71),a
+                ei
+                ret
+
+; ===========================================================================
+; IRQ - one CRTC interrupt per frame; the hook runs the raster routine
+; ===========================================================================
+IRQ:
+                push    af
+                push    bc
+                push    de
+                push    hl
+                push    ix
+                push    iy
+                out     (7),a                   ; acknowledge the frame interrupt
+                ld      hl,(V_HOOK)
+                call    JP_HL
+                ld      hl,(V_FRAME)
+                inc     hl
+                ld      (V_FRAME),hl
+                call    CHECK_ESC               ; keyboard scan in the bottom blanking
+                ;xor     a
+                ;out     ($00),a                 ; black border during the blanking
+                call    music_tick
+                pop     iy
+                pop     ix
+                pop     hl
+                pop     de
+                pop     bc
+                pop     af
+                ei
+                ret
+
+JP_HL:
+                jp      (hl)
+
+NOHOOK:
+                ret
+
+; ===========================================================================
+; LB_START - install the linebank raster hook
+; ===========================================================================
+LB_START:
+                ld      a,1
+                ld      (lb_first),a
+                ld      hl,59*64+12*64+1        ; first frame sync cell
+                ld      (lb_syncma),hl
+                ld      a,236
+                call    IRQ_LINE                ; frame IRQ at line 236
+                di
+                ld      a,11
+                out     ($70),a
+                ld      a,1
+                out     ($71),a                 ; cursor two scanlines tall
+                ld      hl,LB_HOOK
+                ld      (V_HOOK),hl
+                ei
+                ret
+
+; ===========================================================================
+; LB_HOOK - runs inside the frame IRQ; sets up the frame, syncs to the
+; CRTC, then feeds one start address per scanline for lines 0..235.
+; The cycle-exact sequence and the delay values come from the proven
+; linebank engine, do not reorder or "optimise" it.
+; ===========================================================================
+LB_HOOK:
+                ; R2 for line 0 comes from the current wave phase
+                ld      hl,(lb_hsptr)
+                ld      a,2
+                out     ($70),a
+                ld      a,(hl)
+                out     ($71),a
+
+                ld      a,(lb_first)
+                or      a
+                jp      z,.nf
+                xor     a
+                ld      (lb_first),a
+                CRTC    9,5
+                CRTC    4,71
+                CRTC    5,0
+                CRTC    6,72
+                CRTC    7,64
+                jp      .f2
+.nf:
+                CRTC    7,5
+.f2:
+                ld      hl,(lb_frame)
+                call    JP_HL
+
+                exx
+                ld      hl,(lb_acc)
+                ld      de,(lb_step)
+                exx
+
+                ; --- sync to the big frame's cursor event ---
+                ld      hl,(lb_syncma)
+                ld      a,14
+                out     ($70),a
+                ld      a,h
+                out     ($71),a
+                ld      a,15
+                out     ($70),a
+                ld      a,l
+                out     ($71),a
+                out     (7),a
+.sp:
+                in      a,($59)
+                bit     4,a
+                jr      nz,.sp
+.det:
+                out     (7),a
+                include "lbstage.inc"
+                in      a,($59)
+                ld      (lb_smp),a
+                bit     4,a
+                jr      z,.late
+                ld      a,0
+                ld      a,0
+                ld      a,0
+                ld      a,0
+.late:
+                out     (7),a
+                CRTC    14,(MA_IRQ+1)>>8
+                CRTC    15,(MA_IRQ+1)&255
+                CRTC    6,13
+                CRTC    12,MA_BLACK>>8
+                CRTC    13,MA_BLACK&255
+                ld      a,(bc)
+                nop
+                nop
+                nop
+                nop
+                nop
+                nop
+                ld      hl,MA_SYNC+1
+                ld      (lb_syncma),hl
+                include "lbwait.inc"
+                ld      a,(bc)
+                CRTC    9,0
+                CRTC    4,0
+                CRTC    7,127
+                ld      a,(lb_mode)
+                or      a
+                jp      nz,LB_LIN
+
+                ; --- line 0: set up line 1, then one iteration per line ---
+LB_TABLE:
+                ld      de,LT+1
+                ld      hl,(lb_hsptr)
+                inc     l                       ; -> HS[1]
+                ld      b,THI>>8
+                ld      a,(de)
+                inc     e
+                ld      c,a
+                ld      a,12
+                out     ($70),a
+                ld      a,(bc)
+                out     ($71),a
+                ld      a,13
+                out     ($70),a
+                inc     b
+                ld      a,(bc)
+                out     ($71),a
+                dec     b
+                ld      a,2                     ; R2 for line 1
+                out     ($70),a
+                ld      a,(hl)
+                out     ($71),a
+                ld      iyl,NL-2
+
+                ; 200 T-states per scanline: R2 wave + next line address
+.l:
+                ld      a,(hl)                  ; 7   HS[y] = R2 for the next line
+                inc     l                       ; 4   11
+                ld      c,a                     ; 4   15
+                ld      a,2                     ; 7   22
+                out     ($70),a                 ; 11  33
+                ld      a,c                     ; 4   37
+                out     ($71),a                 ; 11  48
+                ld      a,(de)                  ; 7   55
+                inc     e                       ; 4   59
+                ld      c,a                     ; 4   63
+                ld      a,12                    ; 7   70
+                out     ($70),a                 ; 11  81
+                ld      a,(bc)                  ; 7   88
+                out     ($71),a                 ; 11  99
+                ld      a,13                    ; 7  106
+                out     ($70),a                 ; 11 117
+                inc     b                       ; 4  121
+                ld      a,(bc)                  ; 7  128
+                out     ($71),a                 ; 11 139
+                dec     b                       ; 4  143
+                nop
+                nop
+                nop
+                nop
+                nop
+                nop
+                nop
+                nop                             ; 32 T filler
+                ld      a,0                     ; 7   filler
+                dec     iyl                     ; 8  151+39+8
+                jp      nz,.l                   ; 10  -> 200 T per line
+
+                ; --- line 235 (its address was already written) ---
+                nop
+                ld      a,ixh
+                ld      a,0                     ; timing filler
+                nop
+                ld      a,(hl)
+                out     ($60),a
+                ld      a,3
+.d2:
+                dec     a
+                jr      nz,.d2
+
+.e235:
+                CRTC    12,MA_IRQ>>8
+                CRTC    13,MA_IRQ&255
+                CRTC    9,5
+                CRTC    4,12
+                ld      a,$00
+                out     ($60),a                 ; palette 0 (unused in G16)
+                xor     a
+                out     ($00),a                 ; black border
+                ret
+
+; dead branch of the original engine: lb_mode is always 0 here
+LB_LIN:
+                jp      LB_TABLE
+
+; ===========================================================================
+; FRAME - rebuild LT from the two sine oscillators (runs in the blanking)
+; ===========================================================================
+FRAME:
+                ; hs_phase += HS_STEP: the horizontal wave slides sideways
+                ld      a,(hs_phase)
+                add     a,HS_STEP
+                ld      (hs_phase),a
+                ld      h,HS>>8
+                ld      l,a
+                ld      (lb_hsptr),hl
+
+                ; drift += step / 8: the same screen speed at every zoom
+                ld      hl,(drift)
+                ld      a,(v_step)
+                srl     a
+                srl     a
+                srl     a
+                ld      e,a
+                ld      d,0
+                add     hl,de
+                ; keep the drift inside one tile period (50 rows) so the
+                ; 16 bit accumulator can never wrap around
+                ld      de,ACTIVE_ROWS*256
+.dr_red:
+                ld      a,h
+                cp      ACTIVE_ROWS
+                jp      c,.dr_ok
+                or      a
+                sbc     hl,de
+                jp      .dr_red
+.dr_ok:
+                ld      (drift),hl
+
+                ; phase1w += 128 -> sine period = 512 frames (10.24 s)
+                ld      hl,(phase1w)
+                ld      de,128
+                add     hl,de
+                ld      (phase1w),hl
+
+                ; scroll = drift + sin(phase1) * 6   (+-3 source rows)
+                ld      a,h
+                ld      h,SINTAB>>8
+                ld      l,a
+                ld      e,(hl)                  ; E = signed sine
+                ld      a,e
+                rla
+                sbc     a,a
+                ld      d,a                     ; DE = sign-extended sine
+                ld      h,d
+                ld      l,e                     ; HL = sine
+                add     hl,hl                   ; *2
+                ld      b,h
+                ld      c,l                     ; BC = *2
+                add     hl,hl                   ; *4
+                add     hl,bc                   ; *6
+                ld      de,(drift)
+                add     hl,de
+                ld      (v_scroll),hl
+
+                ; phase2w += 128, step = 128 + sin(phase2) * 3/4
+                ; step 33..224 -> vertical zoom about 1.1x .. 7.8x
+                ld      hl,(phase2w)
+                ld      de,128
+                add     hl,de
+                ld      (phase2w),hl
+                ld      a,h
+                ld      h,SINTAB>>8
+                ld      l,a
+                ld      a,(hl)
+                ld      e,a
+                rla
+                sbc     a,a
+                ld      d,a                     ; DE = sign-extended sine
+                push    de
+                ld      h,d
+                ld      l,e
+                sra     h
+                rr      l
+                sra     h
+                rr      l                       ; HL = sine / 4
+                ld      b,h
+                ld      c,l
+                pop     hl                      ; HL = sine
+                or      a
+                sbc     hl,bc                   ; HL = 3/4 sine
+                ld      de,128
+                add     hl,de                   ; HL = step 33..224
+                ld      (v_step),hl
+
+                ; acc = 128*256 + scroll - 118*step
+                ld      de,(v_step)
+                ld      a,e                     ; step 0..255
+                ld      l,a
+                ld      h,0
+                add     hl,hl
+                ld      bc,CENTER_TAB
+                add     hl,bc
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)                  ; DE = 118 * step
+                ld      hl,(v_scroll)
+                ld      bc,128*256
+                add     hl,bc
+                ld      a,l
+                sub     e
+                ld      l,a
+                ld      a,h
+                sbc     a,d
+                ld      h,a                     ; HL = acc
+
+                ; acc is reduced modulo one tile period (50 rows = 50*256) -
+                ; the picture is periodic, so this changes nothing on screen,
+                ; but the counter can no longer overflow during the frame and
+                ; the LT loop below stays as fast as possible (no per line
+                ; check: the THI/TLO tables do the modulo 50 -> MA mapping).
+                ld      de,ACTIVE_ROWS*256
+.fr_red:
+                ld      a,h
+                cp      ACTIVE_ROWS
+                jp      c,.fr_ok
+                or      a
+                sbc     hl,de
+                jp      .fr_red
+.fr_ok:
+                ; LT[y] = (acc + y*step) >> 8  (0..255, THI/TLO wrap it)
+                ld      de,(v_step)
+                ld      bc,LT
+                ld      iyl,NL/2
+.fl:
+                ld      a,h
+                ld      (bc),a
+                inc     c
+                add     hl,de
+                ld      a,h
+                ld      (bc),a
+                inc     c
+                add     hl,de
+                dec     iyl
+                jp      nz,.fl
+                ret
+
+; ===========================================================================
+; VARIABLES (loaded with the program in U0, writable)
+; ===========================================================================
+V_FRAME         dw      0
+V_HOOK          dw      NOHOOK
+V_ESC           db      0                       ; 1 = ESC pressed (set in the IRQ)
+SAVED_SP        dw      0                       ; BASIC stack pointer at entry
+SAVED_IRQ       db      0                       ; system IM1 vector at entry
+                dw      0
+
+lb_done         db      0
+lb_mode         db      0
+lb_first        db      0
+lb_syncma       dw      0
+lb_hsptr        dw      HS
+lb_smp          db      0
+lb_frame        dw      0
+lb_acc          dw      0
+lb_step         dw      0
+
+phase1w         dw      0
+phase2w         dw      0
+drift           dw      0
+hs_phase        db      0
+v_step          dw      128                     ; mid zoom before the first FRAME
+v_scroll        dw      0
+
+; ===========================================================================
+; EXACT SINE TABLE - 256 signed values, generated by tools/gen_tex.py
+; ===========================================================================
+                org     SINTAB
+                incbin  "sintab.bin"
+
+; ===========================================================================
+; MUSIC - demo 2 player data at $2100, player code at $3000
+; ===========================================================================
+                org     MUSIC_SRC
+                incbin  "music.bin"
+                include "music.inc"
+
+; ===========================================================================
+; TEXTURE - 50 rows x 64 bytes, generated by tools/gen_tex.py
+; ===========================================================================
+                org     TEX_SRC
+                incbin  "tex.bin"
+
+; ===========================================================================
+; ZX7 DECOMPRESSOR + TITLE PICTURE (U1, above the texture)
+; The decompressor is the standard DZX7STANDARD routine of the 3Dengine
+; project (Einar Saukas ZX7): HL = compressed data, DE = target address.
+; The title is a full 128x240 GRAPHICS 16 screen (15360 bytes, 64 bytes
+; per scanline), so it is decoded straight into the video page.
+; ===========================================================================
+                org     ZX7_ORG
+ZX7_DECOMPRESS:
+DZX7STANDARD    ld      a,$80
+COPYBYTELOOPEV  ldi                             ; copy literal byte
+MAINLOOPEV      add     a,a                     ; check next bit
+                jp      z,LOADBITS1             ; no more bits left?
+                jp      c,LENSIZESTARTOD        ; literal or sequence
+
+COPYBYTELOOPOD  ldi                             ; copy literal byte
+MAINLOOPOD      add     a,a                     ; check next bit
+                jp      nc,COPYBYTELOOPEV       ; literal or sequence
+
+LENSIZESTARTEV  push    de
+                ld      bc,1
+                ld      d,b
+LENSIZELOOPEV   inc     d
+                add     a,a
+                jp      z,LOADBITS2EV
+                jp      nc,LENSIZELOOPEV
+                jp      LENVALUESTARTEV
+
+LENSIZESTARTOD  push    de
+                ld      bc,1
+                ld      d,b
+LENSIZELOOPOD   inc     d
+                add     a,a
+                jp      z,LOADBITS2OD
+                jp      nc,LENSIZELOOPOD
+                jp      LENVALUESTARTOD
+
+LENVALUELOOPEV  add     a,a
+                jp      z,LOADBITS3EV
+                rl      c
+                rl      b
+                jp      c,EXITEV                ; end marker
+LENVALUESTARTEV dec     d
+                jp      nz,LENVALUELOOPEV
+                inc     bc
+
+OFFSETSTARTOD   ld      e,(hl)                  ; offset flag + 7 bits
+                inc     hl
+                sll     e
+                jp      nc,OFFSETENDOD
+                add     a,a
+                rl      d
+                add     a,a
+                jp      z,LOADBITS4
+                rl      d
+                add     a,a
+                rl      d
+                add     a,a
+                jp      z,LOADBITS5
+                ccf
+                jp      c,OFFSETENDOD
+OFFSETINCOD     inc     d
+OFFSETENDOD     rr      e
+                ex      (sp),hl
+                push    hl
+                sbc     hl,de
+                pop     de
+                ldir
+                pop     hl
+                jp      MAINLOOPOD
+
+LOADBITS1       ld      a,(hl)
+                inc     hl
+                rla
+                jp      c,LENSIZESTARTOD
+                jp      COPYBYTELOOPOD
+
+LOADBITS2EV     ld      a,(hl)
+                inc     hl
+                rla
+                jp      nc,LENSIZELOOPEV
+                jp      LENVALUESTARTEV
+
+LOADBITS2OD     ld      a,(hl)
+                inc     hl
+                rla
+                jp      nc,LENSIZELOOPOD
+                jp      LENVALUESTARTOD
+
+LOADBITS3EV     ld      a,(hl)
+                inc     hl
+                rla
+                rl      c
+                rl      b
+                jp      nc,LENVALUESTARTEV
+EXITEV          pop     de
+                ret
+
+LENVALUELOOPOD  add     a,a
+                jp      z,LOADBITS3OD
+                rl      c
+                rl      b
+                jp      c,EXITOD
+LENVALUESTARTOD dec     d
+                jp      nz,LENVALUELOOPOD
+                inc     bc
+
+OFFSETSTARTEV   ld      e,(hl)
+                inc     hl
+                sll     e
+                jp      nc,OFFSETENDEV
+                add     a,a
+                jp      z,LOADBITS6
+                rl      d
+                add     a,a
+                rl      d
+                add     a,a
+                jp      z,LOADBITS7
+                rl      d
+                add     a,a
+                ccf
+                jp      c,OFFSETENDEV
+OFFSETINCEV     inc     d
+OFFSETENDEV     rr      e
+                ex      (sp),hl
+                push    hl
+                sbc     hl,de
+                pop     de
+                ldir
+                pop     hl
+                jp      MAINLOOPEV
+
+LOADBITS3OD     ld      a,(hl)
+                inc     hl
+                rla
+                rl      c
+                rl      b
+                jp      nc,LENVALUESTARTOD
+EXITOD          pop     de
+                ret
+
+LOADBITS4       ld      a,(hl)
+                inc     hl
+                rla
+                rl      d
+                add     a,a
+                rl      d
+                add     a,a
+                ccf
+                jp      c,OFFSETENDOD
+                jp      OFFSETINCOD
+
+LOADBITS5       ld      a,(hl)
+                inc     hl
+                rla
+                ccf
+                jp      c,OFFSETENDOD
+                jp      OFFSETINCOD
+
+LOADBITS6       ld      a,(hl)
+                inc     hl
+                rla
+                rl      d
+                add     a,a
+                rl      d
+                add     a,a
+                rl      d
+                add     a,a
+                ccf
+                jp      c,OFFSETENDEV
+                jp      OFFSETINCEV
+
+LOADBITS7       ld      a,(hl)
+                inc     hl
+                rla
+                rl      d
+                add     a,a
+                ccf
+                jp      c,OFFSETENDEV
+                jp      OFFSETINCEV
+
+; ===========================================================================
+; TITLE - tools/zx7.exe compressed 128x240 GRAPHICS 16 title screen
+; ===========================================================================
+TITLE_ZX7:
+                incbin  "title.zx7"
+
+; ===========================================================================
+; EXIT_ROM - the last step of the return to BASIC.  It lives in U1 because
+; the exit pages the system ROM in over page 0 ($50), so only $4000-$7FFF
+; is guaranteed to stay RAM.  The BASIC stack is restored before the switch.
+; ===========================================================================
+EXIT_ROM:
+                ld      c,1
+                rst     $30
+                db      $04                     ; system VMODE: GRAPHICS 4
+                ret                             ; back to the BASIC interpreter
