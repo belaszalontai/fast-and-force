@@ -22,8 +22,9 @@ github_release/
 │   │                        # sid-player, trse-jarreplasma
 │   ├── 2025/                # lovebyte, toad2025, xbasic-basicinvaders,
 │   │                        # xbasic-dimensionloop
-│   └── 2026/                # arok-demo-2026, buek-demo, plasmoid-arcade,
-│                            # plasmoid3d, stmf-player, zoomscroll
+│   └── 2026/                # arok-demo-2026, buek-demo, idokastely,
+│                            # plasmoid-arcade, plasmoid3d, stmf-player,
+│                            # zoomscroll
 └── HT1080Z/                 # HT-1080Z projektek
     ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
     │                        # pt3-player, sid-player-hw, sid-player-sw
@@ -127,6 +128,13 @@ github_release/
   - Build: `toolchain/build.cmd` (Python 3.13 + SJASMPlus 1.24.0) → `build/PLASMOID3D.DSK`
   - Kész: `build/PLASMOID3D.DSK` – 360K VT-DOS lemezkép, 6 fájllal
   - Leírás: a projektmappa `README.md`-je (build, futtatás, vezérlés, zenei kreditek)
+
+- **`TVC/2026/idokastely/`** – IDŐKASTÉLY: szöveges-grafikus, 4 színű kalandjáték (100% Z80 assembly, GRAPHICS 4, 256×240)
+  - Forrás: `src/idokastely.dt80asm` + `src/info.inc`, `src/intro.inc`, `src/asset_sizes.inc`, `src/font.bin`, `src/charmap.bin`, `src/logo.zx7`
+  - Assetek: `assets/` – 33 előre legenerált payload (16 jelenet, cím/záró/game over/kezdő kép, 13 SID zene)
+  - Build: `toolchain/build.cmd` (Python 3.13 + SJASMPlus 1.24.0) → `build/IDOKASTELY.DSK`
+  - Kész: `build/IDOKASTELY.DSK` – 360K VT-DOS lemezkép az `IDOKAST.CAS`-sal és a 33 CAS payloaddal
+  - Leírás: a projektmappa `README.md`-je (build, játékmenet, irányítás, SID kreditek)
 
 - **`TVC/2026/plasmoid-arcade/`** – PLASMOID: korábbi, egyfájlos változat (a plasmoid3d elődje)
   - Forrás: `plasmoid.dt80asm` (155 KB)

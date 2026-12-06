@@ -1,0 +1,3875 @@
+; ===========================================================================
+; IDOKASTELY - 4 colour graphic text adventure for the Videoton TVC
+; ---------------------------------------------------------------------------
+; GRAPHICS 4 (256x240, 4 colours: black / white / dark red / grey)
+; 100% Z80 assembly, disk based: every scene picture + message and every
+; music track is loaded from its own CAS file while the game runs.
+;
+; MEMORY MAP (paging $90: U0, U1, VID, U3)
+;   $19EF-$3BFF  program code, font, tables, variables (this file)
+;   $4000-$4BFF  free in U1; the stack grows down from $4C00
+;   $4E00-$7AFF  SID wave tables (triangle, sawtooth, noise - 45 pages)
+;   $7B00        voltabv        $7C00-$7DFF freqmulttable
+;   $7E00        volumeConvTable  $7F00 decode tables (SID decompressor)
+;   $8000-$BBFF  VIDEO RAM: picture (rows 0..159) + text panel (160..231)
+;   $BC00-$BFFF  not displayed (rows 240..255)
+;   $C000-$DFFF  SID block 1   $E000-$FFFF SID block 2
+;   U2: $8000-$BFFF  TUNE_BUF - the packed .m64 (visible only with PAGE_RAM)
+;
+; SCENE STATE
+;   SCENE_STATE keeps one state byte per scene (16 bytes, 0 = initial state).
+;   Action records address it as (scene-1)*8+bit, so every object is its own
+;   switch instead of one global flag byte, and any action may read or write
+;   the state of any scene (the amulet taken in scene 1 is checked by the 4th
+;   option of all later scenes).
+;
+; DISK (all files are CAS payloads, 8.3 names)
+;   IDOKAST.CAS  this program (BASIC header, runnable)
+;   P01..P16.CAS [u16 zx7len][288 text][4 messages][zx7 picture]
+;   TITLE.CAS / END.CAS / GOVER.CAS  the same layout (GOVER = game over)
+;   M01..M91.CAS packed .m64 music tracks (M30 = Horror Mix, M31 = Horror)
+; ---------------------------------------------------------------------------
+; TODO
+;   - intro logo effect timing (5 s)
+; ===========================================================================
+
+        org     6639            ; TVC program start
+
+; BASIC header
+        db      $0F,$0A,$00,$DD
+        db      ' USR'
+        db      $96
+        db      '6659'
+        db      $95,$FF
+        db      0,0,0,0,0
+
+        jp      MAIN
+
+; ---------------------------------------------------------------------------
+; CONSTANTS
+; ---------------------------------------------------------------------------
+PAGE_LOAD       equ     $70            ; U0, U1, U2, SYS (CAS calls)
+PAGE_RAM        equ     $B0            ; U0, U1, U2, U3 (asset copy)
+PAGE_GAME       equ     $90            ; U0, U1, VID, U3
+
+SCREEN          equ     $8000
+TEXT_TOP        equ     160            ; first scan row of the text panel
+TEXT_VRAM       equ     SCREEN + TEXT_TOP*64
+TEXT_LINES      equ     9
+CHAR_H          equ     8
+LINE_STEP       equ     CHAR_H*64
+CLOCK_ROW       equ     TEXT_TOP + TEXT_LINES*CHAR_H  ; last visible line
+CLOCK_COL       equ     24             ; "IDŐ M:SS" is 8 characters wide
+CLOCK_VRAM      equ     SCREEN + CLOCK_ROW*64 + CLOCK_COL*2
+
+CHARMAP         equ     FONT_END        ; character code -> font index (256 B)
+; U1 ($4000-$7FFF) is mapped by every paging value the program uses, and
+; $4400-$4DFF is free there (TEXTBUF/MSGBUF live in U0, the SID wave tables
+; start at $4E00) - page 0 must stay untouched above the program ($3FFF is
+; used by the ROM calls)
+STACK_TOP       equ     $4C00           ; stack grows down from $4BFF
+
+TUNE_BUF        equ     $8000          ; packed .m64 (16 byte header at the start)
+TUNE_MAX        equ     $4000          ; lives in U2 (visible with PAGE_RAM),
+                                       ; the player pages it in while refilling
+input_buf       equ     TUNE_BUF+16
+
+triangletable   equ     $4E00
+voltabv         equ     $7B00
+freqmulttable   equ     $7C00
+volumeConvTable equ     $7E00
+decodeTablesBegin equ   $7F00
+
+FREQ_P          equ     $7C
+FREQ2_P         equ     $7D
+VOLTABV_P       equ     $7B
+TRI2            equ     $9C            ; 2 * page of triangletable
+DECODE_P        equ     $7F
+
+SAMPLE_RATE     equ     $2827
+DIV_VAL         equ     $C7
+SND_DIV_LO      equ     $ED
+SND_DIV_HI      equ     $2F
+SND_IT_OFF      equ     $00
+
+; ---------------------------------------------------------------------------
+; TVC256k++ CARD - with the card present the tunes play on its vSID hardware
+; SID emulation instead of the software record player.  The sound interrupt
+; stays the master clock: at ~495 Hz one record is sent every 10 interrupts
+; (= 50 records/s, the same rate the software synth produced), so the
+; countdown and every wait keep their exact timing.
+; ---------------------------------------------------------------------------
+CARD_TBL        equ     $0040           ; TVC OS card table (U0 RAM, $30/slot)
+CARD_NAME_LEN   equ     6               ; '256k++'
+CARD_SLOT_SIZE  equ     $30
+CARD_DIV_LO     equ     $76             ; divider $E76 -> 195312.5/394 = 495.7 Hz
+CARD_DIV_HI     equ     $2E             ; $20 = interrupt enabled
+REG_SID_BASE    equ     $E0             ; vSID: card register $E0 + SID offset
+CARD_AD         equ     $10             ; A=1 (2 ms attack), D=0 (6 ms decay)
+CARD_ADM        equ     $A0             ; A=10 (~0.5 s attack) for medium fades
+CARD_ADS        equ     $E0             ; A=14 (~5 s attack) for long fade-ins
+
+; the countdown of a whole game, in seconds
+;   the solution walks 14 rooms: 14 x 5 s reading + 10 messages x 5 s
+;   = 120 s, plus 120 s for exploring and thinking = 4:00
+TIME_START      equ     240
+; the record player is the only clock the program has (one interrupt per
+; played record).  Measured behaviour: 50 ticks/second runs fast, 100 runs
+; slow, so the real rate is between them.  Set this to the number of player
+; interrupts per second (raise it if the clock runs fast, lower it if slow)
+TIME_TICK_RELOAD equ    75
+
+; ---------------------------------------------------------------------------
+; SCENE STATE - one byte per scene (SCENE_STATE, index = scene-1), 0 = the
+;   initial state.  An action that tests or sets a state codes its argument as
+;   (scene-1)*8+bit, so a scene keeps up to 8 independent switches and every
+;   action can read or write the state of any scene.  The amulet, for example,
+;   is bit 0 of scene 1 and the 4th option of every later scene tests exactly
+;   that bit.
+; ---------------------------------------------------------------------------
+ST_AMULET       equ     (1-1)*8+0       ; scene 1 : the amulet is taken
+ST_WELL         equ     (4-1)*8+0       ; scene 4 : the bronze arm is pulled
+ST_KEY          equ     (5-1)*8+0       ; scene 5 : the stone key is taken
+ST_RITUAL       equ     (14-1)*8+0      ; scene 14: the manuscript is read
+
+; action types
+ACT_GOTO        equ     0              ; a1 = scene
+ACT_MSG         equ     1              ; a1 = message
+ACT_MSG_GOTO    equ     2              ; a1 = message, a2 = scene
+ACT_MSG_DEATH   equ     3              ; a1 = message
+ACT_MSG_WIN     equ     4              ; a1 = message
+ACT_MSG_BAD     equ     5              ; a1 = message
+ACT_IF_GOTO     equ     6              ; a1 = state, a2 = scene, a3 = else message
+ACT_SET_MSG     equ     7              ; a1 = state, a2 = message
+ACT_IF_MSG_GOTO equ     8              ; a1 = state, a2 = message, a3 = scene, a4 = else message
+ACT_IF_GOTO_SM  equ     10             ; a1 = state, a2 = scene, a3 = set+message
+ACT_IF_MSG_WIN  equ     11             ; a1 = state, a2 = message (win), a3 = else
+ACT_TAKE        equ     12             ; a1 = state, a2 = message, a3 = already taken
+N_ACT           equ     13
+
+; global messages
+GM_GAMEOVER     equ     0
+GM_BADEND       equ     1
+GM_DISKERR      equ     2
+GM_TIMEOUT      equ     3
+GM_AMULET       equ     8               ; id 4 = first global message
+GM_WELL         equ     9
+GM_KEY          equ     10
+GM_RITUAL       equ     11
+
+; ===========================================================================
+; MAIN
+; ===========================================================================
+MAIN:
+        di
+        ld      sp, STACK_TOP
+        ld      a, PAGE_GAME
+        out     ($02), a
+
+        call    CRTC_CURSOR_OFF
+        call    SET_PALETTE
+        call    SET_VMODE
+        call    CLS
+
+        call    CARD_DETECT     ; a TVC256k++ card switches the music to vSID
+
+        ; --- SID player: build the wave tables once, save the $0038 vector
+        call    SID_TABLES
+        call    IRQ_SAVE
+        call    IRQ_SET_SID
+
+        ; --- intro: logo + rezonance sound effect (the logo is drawn with
+        ;     the red and grey palette entries swapped, see SET_PALETTE_LOGO)
+        call    SET_PALETTE_LOGO
+        ld      hl, LOGO_ZX7
+        ld      de, SCREEN
+        call    ZX7_DECOMPRESS
+        call    FX_REZONANCE
+        call    CLS               ; the logo must not be on screen when the
+                                  ; colours are switched back
+        call    SET_PALETTE       ; the game screens use the normal colours
+
+        ; --- title screen
+        jp      SHOW_TITLE
+
+; ---------------------------------------------------------------------------
+; CARD_DETECT - find a TVC256k++ card in the TVC OS card table (U0 RAM):
+;   $0040/$0070/$00A0/$00D0, one $30 byte entry per slot, the name is length
+;   prefixed.  A found card sets SID_CARD = 1 and SID_IOBASE = its base port
+;   ($10/$20/$30/$40, see the card documentation).
+; ---------------------------------------------------------------------------
+CARD_DETECT:
+        xor     a
+        ld      (SID_CARD), a
+        ld      (SID_IOBASE), a
+        ld      hl, CARD_TBL
+        ld      c, $10              ; base port of slot 0
+        ld      b, 4
+CD_SLOT:
+        ld      a, (hl)
+        cp      CARD_NAME_LEN
+        jp      nz, CD_NEXT
+        push    hl
+        push    bc
+        inc     hl                  ; skip the length byte
+        ld      de, CARD_NAME
+        ld      b, CARD_NAME_LEN
+CD_CMP:
+        ld      a, (de)
+        cp      (hl)
+        jp      nz, CD_NOMATCH
+        inc     hl
+        inc     de
+        djnz    CD_CMP
+        pop     bc
+        pop     hl
+        ld      a, c
+        ld      (SID_IOBASE), a
+        ld      a, 1
+        ld      (SID_CARD), a
+        ret
+CD_NOMATCH:
+        pop     bc
+        pop     hl
+CD_NEXT:
+        ld      de, CARD_SLOT_SIZE
+        add     hl, de
+        ld      a, c
+        add     a, $10
+        ld      c, a
+        djnz    CD_SLOT
+        ret
+
+CARD_NAME:      db      '256k++'
+
+; ---------------------------------------------------------------------------
+; video helpers
+; ---------------------------------------------------------------------------
+CRTC_CURSOR_OFF:
+        ld      a, $0A
+        out     ($70), a
+        ld      a, 35
+        out     ($71), a
+        ld      a, $0B
+        out     ($70), a
+        ld      a, 35
+        out     ($71), a
+        ret
+
+CRTC_CURSOR_ON:
+        ld      a, $0A
+        out     ($70), a
+        ld      a, 3
+        out     ($71), a
+        ld      a, $0B
+        out     ($70), a
+        ld      a, 3
+        out     ($71), a
+        ret
+
+; ---------------------------------------------------------------------------
+; VIDEO_RESTORE - the ROM CAS calls change the video mode (port $06), the
+;   CRTC start address and the palette; put our GRAPHICS 4 state back
+; ---------------------------------------------------------------------------
+VIDEO_RESTORE:
+        call    SET_VMODE       ; port $06 = GRAPHICS 4, CRTC start = 0
+        ld      a, (TF_BLACK)
+        or      a
+        jp      nz, VR_NOPAL    ; the timeout keeps the screen black
+        call    SET_PALETTE     ; the ROM may have changed the colours
+VR_NOPAL:
+        jp      CRTC_CURSOR_OFF ; the ROM re-enables the cursor interrupt
+
+SET_PALETTE:
+        ld      a, $00          ; palette 0: black
+        out     ($60), a
+        ld      a, $55          ; palette 1: white
+        out     ($61), a
+        ld      a, $04          ; palette 2: dark red
+        out     ($62), a
+        ld      a, $15          ; palette 3: grey
+        out     ($63), a
+        ret
+
+; the intro logo is drawn with the red and grey entries exchanged
+SET_PALETTE_LOGO:
+        ld      a, $00          ; palette 0: black
+        out     ($60), a
+        ld      a, $55          ; palette 1: white
+        out     ($61), a
+        ld      a, $15          ; palette 2: grey
+        out     ($62), a
+        ld      a, $04          ; palette 3: dark red
+        out     ($63), a
+        ret
+
+SET_VMODE:
+        ld      a, 1            ; GRAPHICS 4, volume 0
+        out     ($06), a
+        ld      a, 12           ; CRTC R12: start address high
+        out     ($70), a
+        xor     a
+        out     ($71), a
+        ld      a, 13           ; CRTC R13: start address low
+        out     ($70), a
+        xor     a
+        out     ($71), a
+        ret
+
+CLS:
+        ld      hl, SCREEN
+        ld      de, SCREEN+1
+        ld      bc, $3FFF
+        ld      (hl), 0
+        ldir
+        ret
+
+CLEAR_PANEL:
+        ld      hl, TEXT_VRAM
+        ld      de, TEXT_VRAM+1
+        ld      bc, TEXT_LINES*LINE_STEP-1
+        ld      (hl), 0
+        ldir
+        ret
+
+; ---------------------------------------------------------------------------
+; DRAW_CHAR - A = character code, DE = video ram address
+;   writes an 8x8 cell (2 bytes per scan row) in the colour of TXT_COL
+; ---------------------------------------------------------------------------
+DRAW_CHAR:
+        push    hl
+        push    bc
+        push    de
+        push    af                  ; SID_POLL clobbers A - keep the character
+        call    SID_POLL            ; keep the music fed while drawing text
+        pop     af
+        ld      hl, CHARMAP
+        ld      c, a
+        ld      b, 0
+        add     hl, bc
+        ld      a, (hl)
+        ld      l, a
+        ld      h, 0
+        add     hl, hl
+        add     hl, hl
+        add     hl, hl
+        add     hl, hl          ; glyph address = index * 16
+        ld      bc, FONT
+        add     hl, bc
+        pop     de
+        push    de              ; keep the cell address for the return
+        ld      b, CHAR_H
+DC_ROW:
+        ld      a, (hl)
+        call    GLYPH_COLOR
+        ld      (de), a
+        inc     hl
+        ld      a, (hl)
+        call    GLYPH_COLOR
+        inc     de
+        ld      (de), a
+        inc     hl
+        inc     de
+        ex      de, hl
+        push    bc
+        ld      bc, 62
+        add     hl, bc
+        pop     bc
+        ex      de, hl
+        djnz    DC_ROW
+        pop     de
+        pop     bc
+        pop     hl
+        ret
+
+; A = C0 bit mask -> A = the same mask in the colour TXT_COL (B is used)
+GLYPH_COLOR:
+        ld      c, a
+        ld      a, (TXT_COL)
+        cp      2
+        jp      z, GC_RED
+        jp      nc, GC_GREY
+        ld      a, c
+        ret
+GC_RED:
+        ld      a, c
+        rrca
+        rrca
+        rrca
+        rrca
+        and     $0F
+        ret
+GC_GREY:
+        ld      a, c
+        rrca
+        rrca
+        rrca
+        rrca
+        and     $0F
+        or      c
+        ret
+
+; ---------------------------------------------------------------------------
+; DRAW_TEXT_N - HL = text, DE = video ram, B = number of lines
+;   every line is 32 characters (64 bytes); the 8 scan rows are cleared first
+; ---------------------------------------------------------------------------
+DRAW_TEXT_N:
+DTN_LINE:
+        push    bc
+        push    de
+        push    hl
+        ex      de, hl
+        ld      d, h
+        ld      e, l
+        inc     de
+        ld      bc, LINE_STEP-1
+        ld      (hl), 0
+        ldir
+        pop     hl
+        pop     de
+        ld      b, 32
+DTN_CHAR:
+        ld      a, (hl)
+        call    DRAW_CHAR
+        inc     hl
+        inc     de
+        inc     de
+        djnz    DTN_CHAR
+        ex      de, hl
+        ld      bc, LINE_STEP-64
+        add     hl, bc
+        ex      de, hl
+        pop     bc
+        djnz    DTN_LINE
+        ret
+
+; ---------------------------------------------------------------------------
+; DRAW_SCENE_TEXT - the 9 line block in TEXTBUF, white description + grey
+; options
+; ---------------------------------------------------------------------------
+DRAW_SCENE_TEXT:
+        call    FIX_SCENE_TEXT      ; one shot options are removed here
+        ld      hl, TEXTBUF
+        ld      de, TEXT_VRAM
+        ld      b, 5
+        ld      a, 1
+        ld      (TXT_COL), a
+        call    DRAW_TEXT_N
+        ld      b, 4
+        ld      a, 3
+        ld      (TXT_COL), a
+        call    DRAW_TEXT_N
+        jp      CLOCK_FULL
+
+; ---------------------------------------------------------------------------
+; DRAW_MSG - HL = message (lines separated by $0D, terminated by 0),
+;            DE = video ram address of the first line
+; ---------------------------------------------------------------------------
+DRAW_MSG:
+DM_NEWLINE:
+        ld      (LINE_DE), de
+        push    hl              ; text pointer
+        push    de              ; video ram address of this line
+        ex      de, hl          ; HL = video ram, DE = video ram + 1
+        ld      d, h
+        ld      e, l
+        inc     de
+        ld      bc, LINE_STEP-1
+        ld      (hl), 0
+        ldir                    ; clear the whole line (DE ends past it)
+        pop     de              ; the line starts here again
+        pop     hl              ; text pointer
+        ld      b, 32
+DM_CHAR:
+        ld      a, (hl)
+        or      a
+        ret     z
+        inc     hl
+        cp      $0D
+        jp      z, DM_NEXT
+        call    DRAW_CHAR
+        inc     de
+        inc     de
+        djnz    DM_CHAR
+        ; line full: skip the rest of this message line
+DM_SKIP:
+        ld      a, (hl)
+        or      a
+        ret     z
+        inc     hl
+        cp      $0D
+        jp      nz, DM_SKIP
+DM_NEXT:
+        ld      de, (LINE_DE)
+        ex      de, hl
+        ld      bc, LINE_STEP
+        add     hl, bc
+        ex      de, hl
+        jp      DM_NEWLINE
+
+; ---------------------------------------------------------------------------
+; SHOW_MSG - A = message id (0..3 = current scene, 4.. = global)
+;   draws the message in the text panel and waits for a key
+; ---------------------------------------------------------------------------
+SHOW_MSG:
+        call    CLEAR_PANEL     ; the message must not leave the old lines
+        call    GET_MSG_PTR     ; HL = message
+        ld      de, TEXT_VRAM+LINE_STEP  ; the info starts one line lower
+        ld      a, 1
+        ld      (TXT_COL), a
+        call    DRAW_MSG
+        call    CLOCK_FULL
+        call    WAIT_SPACE     ; SPACE continues (the message stays readable)
+        ret
+
+; wait for SPACE, keeping the record player fed (a held key is ignored)
+WAIT_SPACE:
+WS_IDLE:
+        halt
+        call    SID_POLL
+        call    READ_KEY
+        cp      5
+        jp      z, WS_IDLE          ; still held: wait for the release
+WS_PRESS:
+        halt
+        call    SID_POLL
+        call    READ_KEY
+        cp      5
+        jp      nz, WS_PRESS
+WS_RELEASE:
+        halt
+        call    SID_POLL
+        call    READ_KEY
+        cp      5
+        jp      z, WS_RELEASE
+        ret
+
+; A = message id -> HL = pointer
+GET_MSG_PTR:
+        cp      4
+        jp      nc, GMP_GLOBAL
+        add     a, a
+        ld      e, a
+        ld      d, 0
+        ld      hl, MSGPTR
+        add     hl, de
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        ex      de, hl
+        ret
+GMP_GLOBAL:
+        sub     4
+        add     a, a
+        ld      e, a
+        ld      d, 0
+        ld      hl, GLOBAL_MSG
+        add     hl, de
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        ex      de, hl
+        ret
+
+; ===========================================================================
+; KEYBOARD
+;   row 0: bit 6 = '1', bit 2 = '2', bit 1 = '3', bit 7 = '4'
+;   row 7: bit 5 = SPACE,  row 5: bit 4 = ENTER
+; ===========================================================================
+; A = 0 (no key) / 1..4 (digits) / 5 (space) / 6 (enter)
+READ_KEY:
+        xor     a
+        out     ($03), a
+        in      a, ($58)
+        ld      c, a
+        bit     6, c
+        jp      z, RK_1
+        bit     2, c
+        jp      z, RK_2
+        bit     1, c
+        jp      z, RK_3
+        bit     7, c
+        jp      z, RK_4
+        ld      a, 7
+        out     ($03), a
+        in      a, ($58)
+        bit     5, a
+        jp      z, RK_5
+        ld      a, 5
+        out     ($03), a
+        in      a, ($58)
+        bit     4, a
+        jp      z, RK_6
+        xor     a
+        ret
+RK_1:   ld      a, 1
+        ret
+RK_2:   ld      a, 2
+        ret
+RK_3:   ld      a, 3
+        ret
+RK_4:   ld      a, 4
+        ret
+RK_5:   ld      a, 5
+        ret
+RK_6:   ld      a, 6
+        ret
+
+; A = 0 if nothing is pressed, nonzero if any key is held
+READ_ANY:
+        ld      b, 8
+        ld      c, 0
+RA_ROW:
+        ld      a, c
+        out     ($03), a
+        in      a, ($58)
+        inc     a                   ; $FF (no key) -> 0
+        ret     nz
+        inc     c
+        djnz    RA_ROW
+        xor     a
+        ret
+
+; wait until every key is released (keeps the music running)
+WAIT_RELEASE:
+        halt                        ; next sound/video interrupt
+        call    SID_POLL
+        call    READ_KEY
+        or      a
+        jp      nz, WAIT_RELEASE
+        ret
+
+; wait for any key press and its release (keeps the music running)
+WAIT_ANY_KEY:
+WAK_IDLE:                       ; first the key of the previous screen must be released
+        halt
+        call    SID_POLL
+        call    READ_ANY
+        or      a
+        jp      nz, WAK_IDLE
+WAK_PRESS:
+        halt
+        call    SID_POLL
+        call    READ_ANY
+        or      a
+        jp      z, WAK_PRESS
+WAK_RELEASE:
+        halt
+        call    SID_POLL
+        call    READ_ANY
+        or      a
+        jp      nz, WAK_RELEASE
+        ret
+
+; wait for a key press (a repeated press is returned once)
+WAIT_KEY_DOWN:
+        call    WAIT_RELEASE
+WKD_LOOP:
+        halt                        ; next sound/video interrupt
+        call    SID_POLL
+        call    READ_KEY
+        or      a
+        jp      z, WKD_LOOP
+        push    af
+        call    WAIT_RELEASE
+        pop     af
+        ret
+
+; short busy delay (no interrupt needed)
+KEY_DELAY:
+        ld      de, 60
+KD_LOOP:
+        dec     de
+        ld      a, d
+        or      e
+        jp      nz, KD_LOOP
+        ret
+
+; A = the key (1..6)
+GET_KEY:
+        call    WAIT_KEY_DOWN
+        ret
+
+; ===========================================================================
+; DISK - load a CAS payload
+;   HL = file name (length prefixed), DE = destination, BC = payload length
+;   returns carry set on error
+; ===========================================================================
+LOAD_CAS:
+        ld      (IO_DEST), de
+        ld      (IO_LEN), bc
+        ex      de, hl          ; DE = file name
+        push    de
+        di
+        call    IRQ_RESTORE     ; the system interrupt handler is needed
+        call    CRTC_CURSOR_ON
+        ld      a, PAGE_LOAD
+        out     ($02), a
+        pop     de
+        ei
+        rst     $30
+        db      $D3             ; CAS_OPEN
+        or      a
+        jp      nz, LC_ERR
+        ld      a, 16
+        ld      (LC_CNT+1), a
+LC_HEAD:
+        rst     $30
+        db      $D1             ; CAS_CHIN
+        or      a
+        jp      nz, LC_ERR
+LC_CNT: ld      a, 16
+        dec     a
+        ld      (LC_CNT+1), a
+        jp      nz, LC_HEAD
+        ld      de, (IO_DEST)
+        ld      bc, (IO_LEN)
+        rst     $30
+        db      $D2             ; CAS_BKIN
+        or      a
+        jp      nz, LC_ERR
+        rst     $30
+        db      $D4             ; CAS_CLOSE
+        jp      LC_DONE
+LC_ERR:
+        push    af
+        rst     $30
+        db      $D4             ; CAS_CLOSE (ignore the result)
+        pop     af
+LC_DONE:
+        di
+        push    af
+        call    VIDEO_RESTORE   ; the ROM changed the mode / CRTC / palette
+        ld      a, PAGE_GAME
+        out     ($02), a
+        call    IRQ_SET_SID
+        pop     af
+        ei
+        or      a
+        ret
+
+; ---------------------------------------------------------------------------
+; LOAD_PICTURE - A = file id: 0..15 scene, 16 title, 17 end
+;   text -> TEXTBUF, messages -> MSGBUF, picture -> VIDEO RAM
+; ---------------------------------------------------------------------------
+LOAD_PICTURE:
+        ld      (PICID), a          ; remember the file id
+        push    af
+        xor     a
+        out     ($05), a            ; sound interrupt off while loading
+        out     ($07), a
+        pop     af
+        ld      l, a
+        ld      h, 0
+        add     hl, hl
+        ld      de, PIC_LEN_TAB
+        add     hl, de
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        ld      (IO_LEN), de
+        ld      a, (PICID)
+        cp      16
+        jp      z, LP_TITLE
+        cp      17
+        jp      z, LP_END
+        cp      18
+        jp      z, LP_GOVER
+        cp      19
+        jp      z, LP_INTRO
+        inc     a
+        call    MAKE_PIC_NAME   ; HL = "Pnn.CAS"
+        jp      LP_LOAD
+LP_TITLE:
+        ld      hl, NAME_TITLE
+        jp      LP_LOAD
+LP_END:
+        ld      hl, NAME_END
+        jp      LP_LOAD
+LP_INTRO:
+        ld      hl, NAME_INTRO
+        jp      LP_LOAD
+LP_GOVER:
+        ld      hl, NAME_GOVER
+LP_LOAD:
+        ld      de, $8000
+        ld      bc, (IO_LEN)
+        call    LOAD_CAS
+        jp      nz, DISC_ERR
+
+        ; LOAD_CAS restores the game paging - bring the payload page back
+        ld      a, PAGE_LOAD
+        out     ($02), a
+
+        ; text block
+        ld      hl, $8002
+        ld      de, TEXTBUF
+        ld      bc, 288
+        ldir
+
+        ; four NUL terminated option messages
+        ld      hl, $8002+288
+        ld      de, MSGBUF
+        xor     a
+        ld      (MSGIDX), a
+LP_MSGL:
+        ld      a, (MSGIDX)
+        add     a, a
+        ld      c, a
+        ld      b, 0
+        push    hl
+        ld      hl, MSGPTR
+        add     hl, bc
+        ld      (hl), e
+        inc     hl
+        ld      (hl), d
+        pop     hl
+LP_CHR:
+        ld      a, (hl)
+        inc     hl
+        ld      (de), a
+        inc     de
+        or      a
+        jp      nz, LP_CHR
+        ld      a, (MSGIDX)
+        inc     a
+        ld      (MSGIDX), a
+        cp      4
+        jp      nz, LP_MSGL
+        ld      (ZXPTR), hl
+
+        ; copy the zx7 stream from U2 to U3, then expand it into the video ram
+        ld      a, PAGE_RAM
+        out     ($02), a
+        ld      hl, (ZXPTR)
+        ld      de, $C000
+        ld      bc, ($8000)
+        ldir
+        ld      a, PAGE_GAME
+        out     ($02), a
+        ld      hl, $C000
+        ld      de, SCREEN
+        di                          ; expand first, music starts afterwards
+        call    ZX7_DECOMPRESS
+        ei
+        ld      a, (TF_BLACK)
+        or      a
+        ret     z
+        xor     a
+        ld      (TF_BLACK), a
+        jp      SET_PALETTE         ; the picture is in the video ram: colours on
+
+; ---------------------------------------------------------------------------
+; LOAD_TUNE - A = tune id 0..10 (see TUNE_NUM_TAB)
+; ---------------------------------------------------------------------------
+LOAD_TUNE:
+        ld      (TUNEID), a
+        ld      e, a
+        ld      d, 0
+        ld      hl, TUNE_NUM
+        add     hl, de
+        ld      a, (hl)
+        call    MAKE_TUNE_NAME
+        push    hl
+        ld      a, (TUNEID)
+        add     a, a
+        ld      e, a
+        ld      d, 0
+        ld      hl, TUNE_LEN_TAB
+        add     hl, de
+        ld      c, (hl)
+        inc     hl
+        ld      b, (hl)
+        pop     hl
+        ld      (SID_LEN), bc       ; the block chain must stay inside this
+        ld      de, TUNE_BUF
+        call    LOAD_CAS
+        jp      nz, DISC_ERR
+        ; the CAS payload starts with the 16 byte .m64 header, so the playable
+        ; stream is (payload - 16) bytes long; SID_LEN keeps that length, the
+        ; pre-decode compares the source pointer against it
+        ld      hl, (SID_LEN)
+        ld      de, 16
+        or      a
+        sbc     hl, de
+        ld      (SID_LEN), hl
+        ; pad behind the stream with the first bytes of the tune: the block
+        ; decoder always runs one block ahead, and at the end of the tune it
+        ; must not read stale bytes from the buffer
+        ld      a, PAGE_RAM
+        out     ($02), a
+        ld      de, input_buf
+        add     hl, de              ; HL = end of the stream
+        ex      de, hl              ; DE = padding destination
+        ld      hl, input_buf
+        ld      bc, 2048
+        ldir
+        ld      a, PAGE_GAME
+        out     ($02), a
+        ret
+
+; A = 1..16 -> HL = "Pnn.CAS"
+MAKE_PIC_NAME:
+        ld      b, a
+        ld      a, '0'
+        ld      (PICNAME+2), a
+        ld      (PICNAME+3), a
+        ld      a, b
+        cp      10
+        jp      c, MPN_ONE
+        sub     10
+        ld      b, a
+        ld      a, '1'
+        ld      (PICNAME+2), a
+        ld      a, b
+MPN_ONE:
+        add     a, '0'
+        ld      (PICNAME+3), a
+        ld      hl, PICNAME
+        ret
+
+; A = 1..99 -> HL = "Mnn.CAS"
+MAKE_TUNE_NAME:
+        ld      b, a
+        ld      c, '0'
+MTN_TENS:
+        ld      a, b
+        cp      10
+        jp      c, MTN_UNITS
+        sub     10
+        ld      b, a
+        inc     c
+        jp      MTN_TENS
+MTN_UNITS:
+        add     a, '0'
+        ld      (TUNENAME+3), a
+        ld      a, c
+        ld      (TUNENAME+2), a
+        ld      hl, TUNENAME
+        ret
+
+; ===========================================================================
+; GAME
+; ===========================================================================
+SHOW_TITLE:
+        call    MUSIC_OFF
+        xor     a
+        ld      (TIME_ON), a
+        ld      a, 16                   ; title picture, no text over it
+        call    LOAD_PICTURE
+        ld      a, TUNE_TITLE          ; M90
+        call    LOAD_TUNE
+        ld      a, TUNE_TITLE
+        ld      (CUR_TUNE), a
+        call    MUSIC_START
+WT_KEY:
+        call    WAIT_SPACE          ; title -> briefing (same picture)
+        call    SHOW_INTRO
+        call    SHOW_INFO
+        call    WAIT_SPACE          ; info -> game
+        jp      GAME_START
+
+; ---------------------------------------------------------------------------
+; SHOW_INTRO - scene 0: the briefing text over the title picture, vertically
+;   centred (row 96 of 240).  Nothing is loaded, so the music is uninterrupted.
+; ---------------------------------------------------------------------------
+SHOW_INTRO:
+        ld      hl, INTRO_TXT
+        ld      de, SCREEN + 96*64
+        ld      b, INTRO_LINES
+        ld      a, 1
+        ld      (TXT_COL), a
+        call    DRAW_TEXT_N
+        jp      WAIT_SPACE
+
+; ---------------------------------------------------------------------------
+; SHOW_INFO - full screen text: title, copyright and the SID music list
+;   (the title music keeps playing)
+; ---------------------------------------------------------------------------
+SHOW_INFO:
+        call    CLS
+        ld      hl, INFO_TEXT
+        ld      de, SCREEN + 32*64 ; vertically centred info block
+        ld      b, INFO_LINES
+        ld      a, 1
+        ld      (TXT_COL), a
+        jp      DRAW_TEXT_N
+
+GAME_START:
+        call    MUSIC_OFF
+        ld      hl, SCENE_STATE     ; every scene starts in state 0
+        ld      b, 16
+        xor     a
+GS_CLR:
+        ld      (hl), a
+        inc     hl
+        djnz    GS_CLR
+        ld      a, $FF
+        ld      (CUR_TUNE), a
+        ld      a, 1
+        ld      (CUR_SCENE), a
+        ; the countdown starts with the first scene
+        ld      hl, TIME_START
+        ld      (TIME_SEC), hl
+        ld      a, TIME_TICK_RELOAD
+        ld      (TIME_TICK), a
+        ld      a, $FF
+        ld      (TIME_SHOWN), a
+        xor     a
+        ld      (TIME_UP), a
+        ld      a, 1
+        ld      (TIME_ON), a
+
+ENTER_SCENE:
+        call    MUSIC_OFF
+        ld      a, (CUR_SCENE)
+        dec     a
+        call    LOAD_PICTURE
+        call    DRAW_SCENE_TEXT
+
+        ; music of this scene - the tune buffer (U2) is overwritten by the
+        ; picture payload, so the tune has to be loaded again for every scene
+        ld      a, (CUR_SCENE)
+        dec     a
+        ld      e, a
+        ld      d, 0
+        ld      hl, SCENE_TUNE
+        add     hl, de
+        ld      a, (hl)
+        ld      (NEWTUNE), a
+        call    LOAD_TUNE
+        ld      a, (NEWTUNE)
+        ld      (CUR_TUNE), a
+ES_KEEP:
+        call    MUSIC_START
+
+SCENE_WAIT:
+        call    GET_KEY
+        dec     a
+        cp      4
+        jp      nc, SCENE_WAIT
+        jp      DO_ACTION
+; ---------------------------------------------------------------------------
+; FIX_SCENE_TEXT - a state that is already set removes the option that set it,
+;   so the player cannot do the same thing twice (the action itself also
+;   reports it, see ACT_TAKE).  The amulet also rewrites the description line.
+;   TEXTBUF holds 9 lines of 32 characters, the options are lines 5..8.
+; ---------------------------------------------------------------------------
+FIX_SCENE_TEXT:
+        ld      a, (CUR_SCENE)
+        cp      1
+        jp      z, FST_AMULET
+        cp      4
+        jp      z, FST_WELL
+        cp      5
+        jp      z, FST_KEY
+        cp      14
+        jp      z, FST_RITUAL
+        ret
+FST_AMULET:
+        ld      a, ST_AMULET
+        call    ST_TEST
+        ret     z
+        ld      hl, AMULET_TAKEN_L2
+        ld      de, TEXTBUF+64
+        ld      bc, 32
+        ldir
+        ld      de, TEXTBUF+160
+        jp      FST_BLANK
+FST_WELL:
+        ld      a, ST_WELL
+        call    ST_TEST
+        ret     z
+        ld      de, TEXTBUF+160
+        jp      FST_BLANK
+FST_KEY:
+        ld      a, ST_KEY
+        call    ST_TEST
+        ret     z
+        ld      de, TEXTBUF+224
+        jp      FST_BLANK
+FST_RITUAL:
+        ld      a, ST_RITUAL
+        call    ST_TEST
+        ret     z
+        ld      de, TEXTBUF+160
+        jp      FST_BLANK
+; DE = address of a line to blank (32 spaces)
+FST_BLANK:
+        ld      b, 32
+FB_SPACE:
+        ld      a, ' '
+        ld      (de), a
+        inc     de
+        djnz    FB_SPACE
+        ret
+
+AMULET_TAKEN_L2:
+        db      'AZ AMULETT M',128,'R N',128,'LAD VAN.'
+        db      '       '
+
+; ---------------------------------------------------------------------------
+; DO_ACTION - A = option index 0..3
+; ---------------------------------------------------------------------------
+DO_ACTION:
+        ld      (OPTION), a
+        ld      a, (CUR_SCENE)
+        dec     a
+        ld      l, a
+        ld      h, 0
+        add     hl, hl
+        add     hl, hl
+        ld      b, h
+        ld      c, l
+        add     hl, hl
+        add     hl, hl
+        add     hl, bc          ; HL = (scene-1) * 20
+        ld      b, h
+        ld      c, l
+        ld      a, (OPTION)
+        ld      e, a
+        ld      d, 0
+        ld      l, a
+        ld      h, 0
+        add     hl, de
+        add     hl, de
+        add     hl, de
+        add     hl, de          ; HL = option * 5
+        ex      de, hl
+        ld      hl, SCENE_ACT
+        add     hl, bc
+        add     hl, de
+        ld      (REC), hl
+        ld      a, (hl)
+        cp      N_ACT
+        jp      nc, SCENE_WAIT
+        add     a, a
+        ld      e, a
+        ld      d, 0
+        ld      hl, ACT_TAB
+        add     hl, de
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        ex      de, hl
+        jp      (hl)
+
+; --- handlers --------------------------------------------------------------
+A_GOTO:
+        call    A_ARG1
+        ld      (CUR_SCENE), a
+        jp      ENTER_SCENE
+
+A_MSG:
+        call    A_ARG1
+        call    SHOW_MSG
+        call    DRAW_SCENE_TEXT
+        jp      SCENE_WAIT
+
+A_MSG_GOTO:
+        call    A_ARG1
+        call    SHOW_MSG
+        call    A_ARG2
+        ld      (CUR_SCENE), a
+        jp      ENTER_SCENE
+
+A_MSG_DEATH:
+        call    A_ARG1
+        call    SHOW_MSG
+        jp      GAME_OVER
+
+A_MSG_WIN:
+        call    A_ARG1
+        call    SHOW_MSG
+        jp      SHOW_WIN
+
+A_MSG_BAD:
+        call    A_ARG1
+        call    SHOW_MSG
+        jp      SHOW_WIN        ; the closing picture speaks for itself
+
+A_IF_GOTO:
+        call    A_ARG1
+        ld      c, a                ; ST_TEST keeps C
+        call    ST_TEST
+        jp      z, AIG_MSG
+        ld      a, c
+        cp      ST_AMULET           ; the amulet is a time jump: show it
+        call    z, TIME_TRAVEL_FX
+        call    A_ARG2
+        ld      (CUR_SCENE), a
+        jp      ENTER_SCENE
+AIG_MSG:
+        call    A_ARG3
+        call    SHOW_MSG
+        call    DRAW_SCENE_TEXT
+        jp      SCENE_WAIT
+
+A_SET_MSG:
+        call    A_ARG1
+        call    ST_SET
+        call    A_ARG2
+        call    SHOW_MSG
+        call    DRAW_SCENE_TEXT
+        jp      SCENE_WAIT
+
+A_IF_MSG_GOTO:
+        call    A_ARG1
+        call    ST_TEST
+        jp      z, AIMG_ELSE
+        call    A_ARG2
+        call    SHOW_MSG
+        call    A_ARG3
+        ld      (CUR_SCENE), a
+        jp      ENTER_SCENE
+AIMG_ELSE:
+        call    A_ARG4
+        call    SHOW_MSG
+        call    DRAW_SCENE_TEXT
+        jp      SCENE_WAIT
+
+; a1 = state, a2 = message (win), a3 = message when the state is not set
+A_IF_MSG_WIN:
+        call    A_ARG1
+        call    ST_TEST
+        jp      z, AIW_ELSE
+        call    A_ARG2
+        call    SHOW_MSG
+        jp      SHOW_WIN
+AIW_ELSE:
+        call    A_ARG3
+        call    SHOW_MSG
+        call    DRAW_SCENE_TEXT
+        jp      SCENE_WAIT
+
+A_IF_GOTO_SM:
+        call    A_ARG1
+        ld      c, a
+        call    ST_TEST
+        jp      z, AIGS_SET
+        call    A_ARG2
+        ld      (CUR_SCENE), a
+        jp      ENTER_SCENE
+AIGS_SET:
+        ld      a, c
+        call    ST_SET
+        call    A_ARG3
+        call    SHOW_MSG
+        call    DRAW_SCENE_TEXT
+        jp      SCENE_WAIT
+
+; a1 = state, a2 = message when it is taken, a3 = message when it is already
+;   held - the same option cannot be used to pick the item up twice
+A_TAKE:
+        call    A_ARG1
+        ld      c, a
+        call    ST_TEST
+        jp      nz, ATK_HAVE
+        ld      a, c
+        call    ST_SET
+        call    A_ARG2
+        call    SHOW_MSG
+        call    DRAW_SCENE_TEXT
+        jp      SCENE_WAIT
+ATK_HAVE:
+        call    A_ARG3
+        call    SHOW_MSG
+        call    DRAW_SCENE_TEXT
+        jp      SCENE_WAIT
+
+; ---------------------------------------------------------------------------
+; SCENE STATE ACCESS - a state argument is coded as (scene-1)*8+bit
+;   ST_LOC   A = state -> HL = SCENE_STATE+(scene-1), A = bit mask (B, DE free)
+;   ST_TEST  A = state -> Z set when the bit is clear (C is kept)
+;   ST_SET   A = state -> the bit is set
+; ---------------------------------------------------------------------------
+ST_LOC:
+        ld      b, a
+        and     $F8
+        rrca
+        rrca
+        rrca                ; scene index 0..15
+        ld      e, a
+        ld      d, 0
+        ld      a, b
+        and     7              ; bit number
+        ld      l, a
+        ld      h, 0
+        push    de
+        ld      de, BITMASK
+        add     hl, de
+        ld      a, (hl)        ; bit mask
+        pop     hl
+        ld      de, SCENE_STATE
+        add     hl, de
+        ret
+ST_TEST:
+        call    ST_LOC
+        and     (hl)
+        ret
+ST_SET:
+        call    ST_LOC
+        or      (hl)
+        ld      (hl), a
+        ret
+
+BITMASK:        db      $01, $02, $04, $08, $10, $20, $40, $80
+
+; record argument readers
+A_ARG1:
+        ld      hl, (REC)
+        inc     hl
+        ld      a, (hl)
+        ret
+A_ARG2:
+        ld      hl, (REC)
+        inc     hl
+        inc     hl
+        ld      a, (hl)
+        ret
+A_ARG3:
+        ld      hl, (REC)
+        inc     hl
+        inc     hl
+        inc     hl
+        ld      a, (hl)
+        ret
+A_ARG4:
+        ld      hl, (REC)
+        inc     hl
+        inc     hl
+        inc     hl
+        inc     hl
+        ld      a, (hl)
+        ret
+
+; ---------------------------------------------------------------------------
+; endings
+; ---------------------------------------------------------------------------
+; time travel: border red -> grey -> black with a matching palette flash
+;   (the music keeps playing, SID_POLL is called while waiting)
+; ---------------------------------------------------------------------------
+TIME_TRAVEL_FX:
+        ld      a, $08              ; border: dark red
+        out     ($00), a
+        ld      a, $04              ; palette 0 = dark red
+        out     ($60), a
+        ld      a, $44              ; palette 2 = red
+        out     ($62), a
+        call    TTF_WAIT
+        ld      a, $2A              ; border: grey
+        out     ($00), a
+        ld      a, $15
+        out     ($60), a
+        ld      a, $15
+        out     ($62), a
+        call    TTF_WAIT
+        xor     a
+        out     ($00), a            ; border: black again
+        call    SET_PALETTE
+        call    TTF_WAIT
+        ret
+; short delay in 8 slices: SID_POLL runs between them, so a block change is
+; handled within ~10 ms and the music never drops out during the effect
+TTF_WAIT:
+        ld      b, 8
+TTF_OUTER:
+        push    bc
+        call    SID_POLL
+        ld      de, $0400
+TTF_LOOP:
+        dec     de
+        ld      a, d
+        or      e
+        jp      nz, TTF_LOOP
+        pop     bc
+        djnz    TTF_OUTER
+        ret
+
+; game over picture + the horror tune, no text (the picture stays as it is)
+SHOW_DEFEAT:
+        call    MUSIC_OFF
+        xor     a
+        ld      (TIME_ON), a
+        ld      (TIME_UP), a
+        ld      (POLL_BUSY), a
+        ld      a, PAGE_GAME        ; the video page must be visible again
+        out     ($02), a
+        call    VIDEO_RESTORE       ; mode / palette / CRTC start back to normal
+        ld      a, 18               ; game over picture
+        call    LOAD_PICTURE
+        ld      a, TUNE_DEFEAT         ; Horror.sid
+        call    LOAD_TUNE
+        ld      a, TUNE_DEFEAT
+        ld      (CUR_TUNE), a
+        call    MUSIC_START
+        call    WAIT_ANY_KEY
+        jp      SHOW_TITLE
+
+GAME_OVER:
+        jp      SHOW_DEFEAT
+
+SHOW_WIN:
+        call    MUSIC_OFF
+        xor     a
+        ld      (TIME_ON), a
+        ld      a, 17
+        call    LOAD_PICTURE       ; only the picture and the closing tune
+        ld      a, TUNE_END
+        call    LOAD_TUNE
+        ld      a, TUNE_END
+        ld      (CUR_TUNE), a
+        call    MUSIC_START
+        call    WAIT_ANY_KEY
+        jp      SHOW_TITLE
+
+DISC_ERR:
+        call    MUSIC_OFF
+        xor     a
+        ld      (TIME_ON), a
+        ld      (TF_BLACK), a
+        call    SET_PALETTE     ; the error text must be visible
+        call    CLS
+        ld      a, GM_DISKERR
+        call    GET_MSG_PTR
+        ld      de, SCREEN + 100*64
+        ld      a, 1
+        ld      (TXT_COL), a
+        call    DRAW_MSG
+        call    WAIT_ANY_KEY
+        jp      SHOW_TITLE
+
+; ===========================================================================
+; REZONANCE - the FAF logo sound effect (3 square voices, slow detune)
+;   same voices / pitch / envelope as the Plasmoid loader intro
+; ===========================================================================
+FX_REZONANCE:
+        di
+        call    IRQ_SET_FX
+        ld      hl, 252                 ; C1 phase increment
+        ld      (FX_PAC1+1), hl
+        ld      (FX_PAC2+1), hl
+        ld      (FX_PAC3+1), hl
+        ld      a, $14
+        ld      (FX_V1+1), a
+        ld      (FX_V2+1), a
+        ld      (FX_V3+1), a
+        ld      ix, 0
+        ld      iy, 0
+        ld      hl, 0
+        exx
+        ld      hl, 0                   ; the third accumulator lives in HL'
+        exx
+        ld      a, SND_DIV_LO
+        out     ($04), a
+        ld      a, SND_DIV_HI
+        out     ($05), a
+        ei
+        ld      b, 24                   ; pitch sweep, ~4 s
+FX_SWEEP:
+        push    bc
+        ld      de, 1400
+FX_WAIT1:
+        halt
+        dec     de
+        ld      a, d
+        or      e
+        jp      nz, FX_WAIT1
+        ld      hl, (FX_PAC2+1)
+        dec     hl
+        dec     hl
+        ld      (FX_PAC2+1), hl
+        ld      hl, (FX_PAC3+1)
+        inc     hl
+        inc     hl
+        inc     hl
+        inc     hl
+        ld      (FX_PAC3+1), hl
+        pop     bc
+        djnz    FX_SWEEP
+        ld      b, 6                    ; volume fade, ~1 s
+FX_FADE:
+        push    bc
+        ld      de, 240
+FX_WAIT2:
+        halt
+        dec     de
+        ld      a, d
+        or      e
+        jp      nz, FX_WAIT2
+        ld      a, (FX_V1+1)
+        sub     4
+        jp      m, FX_FADE_DONE
+        ld      (FX_V1+1), a
+        ld      (FX_V2+1), a
+        ld      (FX_V3+1), a
+        pop     bc
+        djnz    FX_FADE
+        jp      FX_DONE
+FX_FADE_DONE:
+        pop     bc
+FX_DONE:
+        di
+        xor     a
+        out     ($05), a
+        out     ($07), a
+        ld      a, 1
+        out     ($06), a
+        call    IRQ_SET_SID
+        ei
+        ret
+
+FX_IRQ:
+        ex      af,af'
+        exx
+        out     ($07), a
+FX_PAC1: ld     bc, 252
+        add     ix, bc
+        ld      a, ixh
+        cp      $80
+        sbc     a, a
+FX_V1:  and     $14
+        ld      d, a
+FX_PAC2: ld     bc, 252
+        add     iy, bc
+        ld      a, iyh
+        cp      $80
+        sbc     a, a
+FX_V2:  and     $14
+        add     a, d
+        ld      d, a
+FX_PAC3: ld     bc, 252
+        add     hl, bc
+        ld      a, h
+        cp      $80
+        sbc     a, a
+FX_V3:  and     $14
+        add     a, d
+        and     $3C
+        or      $01
+        out     ($06), a
+        exx
+        ex      af,af'
+        ei
+        ret
+
+; ===========================================================================
+; ZX7 DECOMPRESSOR - HL = compressed data, DE = target address
+;   Straightforward implementation of the ZX7 stream format (Einar Saukas,
+;   the format zx7.exe produces).  The bit reader keeps its state in
+;   BITBUF/BITMSK and every decision is made by a single ZX7_GET_BIT call,
+;   so the whole decode follows the file format one bit at a time.
+;   The target buffer must be the 16 KB video ram page ($8000-$BFFF).
+; ===========================================================================
+ZX7_DECOMPRESS:
+        xor     a
+        ld      (BITMSK), a
+        ld      (BITBUF), a
+        ld      a, (hl)             ; the first byte is a raw literal
+        inc     hl
+        ld      (de), a
+        inc     de
+ZX7_LOOP:
+        ld      a, d
+        cp      $C0                 ; video ram full?
+        ret     z
+        call    ZX7_GET_BIT         ; 0 = literal, 1 = match
+        jp      c, ZX7_MATCH
+        ld      a, (hl)
+        inc     hl
+        ld      (de), a
+        inc     de
+        jp      ZX7_LOOP
+
+; --- match: length coded as an Elias gamma number -------------------------
+ZX7_MATCH:
+        ld      a, 1                ; n = number of length bits
+        ld      (ZLENN), a
+ZX7_M_SIZE:
+        call    ZX7_GET_BIT
+        jp      c, ZX7_M_VALINIT
+        ld      a, (ZLENN)
+        inc     a
+        ld      (ZLENN), a
+        jp      ZX7_M_SIZE
+ZX7_M_VALINIT:
+        ld      bc, 1               ; BC = value, starts with the leading 1
+ZX7_M_VAL:
+        ld      a, (ZLENN)
+        dec     a
+        ld      (ZLENN), a
+        jp      z, ZX7_M_VALEND
+        call    ZX7_GET_BIT
+        rl      c
+        rl      b
+        jp      c, ZX7_DONE         ; value overflow = end marker
+        jp      ZX7_M_VAL
+ZX7_M_VALEND:
+        inc     bc                  ; BC = match length
+        ld      (ZLEN), bc
+
+; --- offset: bit 7 of the next byte is the flag ---------------------------
+        ld      a, (hl)
+        inc     hl
+        ld      c, a                ; C = the 7 offset bits
+        ld      b, 0                ; B = the high offset bits
+        and     $80
+        jp      z, ZX7_M_OFF        ; flag clear: 7 bit offset
+        res     7, c                ; the flag bit is not part of the offset
+        call    ZX7_GET_BIT
+        rl      b
+        call    ZX7_GET_BIT
+        rl      b
+        call    ZX7_GET_BIT
+        rl      b
+        call    ZX7_GET_BIT         ; inverted 4th bit
+        jp      nc, ZX7_M_OFFSET7   ; 0: the high bit of the offset is set
+        inc     b
+        jp      ZX7_M_OFF
+ZX7_M_OFFSET7:
+        set     7, c
+ZX7_M_OFF:
+        ld      (ZOFF), bc
+        push    hl                  ; keep the compressed source pointer
+        ld      hl, (ZOFF)
+        ld      a, e
+        sub     l
+        ld      c, a
+        ld      a, d
+        sbc     a, h
+        ld      b, a
+        dec     bc                  ; BC = destination - offset - 1
+        ld      h, b
+        ld      l, c
+        ld      bc, (ZLEN)
+        ldir
+        pop     hl
+        jp      ZX7_LOOP
+ZX7_DONE:
+        ret
+
+; --- bit reader: returns the bit in the carry, BC and DE are preserved ----
+ZX7_GET_BIT:
+        push    bc
+        push    de
+        ld      a, (BITMSK)
+        or      a
+        jp      nz, ZX7_GB_MASK
+        ld      a, (hl)             ; no bit left: take the next byte
+        inc     hl
+        ld      (BITBUF), a
+        ld      a, $80
+ZX7_GB_MASK:
+        ld      b, a                ; B = mask of the current bit
+        ld      a, (BITBUF)
+        and     b
+        jp      z, ZX7_GB_ZERO
+        ld      a, b
+        srl     a                   ; next mask, 0 when the byte is used up
+        ld      (BITMSK), a
+        pop     de
+        pop     bc
+        scf
+        ret
+ZX7_GB_ZERO:
+        ld      a, b
+        srl     a
+        ld      (BITMSK), a
+        pop     de
+        pop     bc
+        or      a                   ; clear the carry
+        ret
+
+
+; ===========================================================================
+; SID PLAYER (TVC reference player, adapted to this memory map)
+;   SID_TABLES   build the wave + volume tables (once)
+;   MUSIC_START  start the tune that is already in TUNE_BUF
+;   MUSIC_OFF    silence, sound interrupt off
+;   SID_POLL     call once per frame
+; ===========================================================================
+SID_TABLES:
+        ld      de, triangletable
+        call    sidWaveTables
+        ld      hl, volumeConvTable
+        ld      c, TRI2
+        call    fillvoltable
+        call    fillvoltable
+        ld      e, 2
+        call    fillsquare
+        call    fillvoltable
+        ld      d, h
+        ld      e, 0
+        ld      c, l
+        ld      b, e
+        ex      de, hl
+        ldir
+        call    set_vol_tab
+        ; the rest of the volume page must not clear the video mode bits of
+        ; port $06 if a sample ever indexes past the 46 entry table
+        ld      hl, voltabv+46
+        ld      b, 256-46
+VTF_LOOP:
+        ld      (hl), 1
+        inc     l
+        djnz    VTF_LOOP
+        call    buildiv
+        ret
+
+; ---------------------------------------------------------------------------
+; MUSIC_OFF - silence the record player
+;   The DAC is faded out first: cutting the output to zero in one step clicks.
+;   After the fade the sound generator is left initialised (latch cleared,
+;   divider on the music rate, interrupt still off), so the next MUSIC_START
+;   only has to enable the interrupt and the tune starts smoothly.
+; ---------------------------------------------------------------------------
+MUSIC_OFF:
+        di
+        xor     a               ; the player is stopped: a stale block-end flag
+        ld      (MUSIC_ON), a   ;   must not start a pre-decode after the
+        ld      (SID_BLOCKEND), a ; tune buffer was overwritten by a picture
+        ld      a, (SID_CARD)
+        or      a
+        jp      nz, MO_CARD
+        ld      a, (SID_LAST)   ; the last sample the handler wrote
+        and     $3C             ; volume field of port 6 (bits 2..5)
+        ld      b, 16
+MO_FADE:
+        or      a
+        jp      z, MO_SILENT
+        sub     4               ; one volume step down
+        jp      m, MO_SILENT
+        or      1               ; GRAPHICS 4
+        out     ($06), a
+        push    af
+        ld      de, 120         ; ~1 ms between the fade steps
+MO_DELAY:
+        dec     de
+        ld      a, d
+        or      e
+        jp      nz, MO_DELAY
+        pop     af
+        and     $3C
+        djnz    MO_FADE
+MO_SILENT:
+        xor     a
+        out     ($07), a        ; clear the sound interrupt latch
+        out     ($05), a        ; sound and sound interrupt off
+        ld      a, 1
+        out     ($06), a        ; DAC volume 0, GRAPHICS 4
+        ld      a, SND_DIV_LO   ; leave the generator initialised
+        out     ($04), a        ;   (music divider, interrupt bit still 0)
+        ld      a, SND_DIV_HI and $DF
+        out     ($05), a
+        xor     a
+        ld      (SID_LAST), a
+        ei
+        ret
+
+; the card does not use the TVC DAC: stop the sound interrupt and reset all
+; 25 vSID registers through the secondary bank (every gate off, envelopes
+; off, master volume 0) - a leftover envelope would keep the last tune
+; ringing into the next one
+MO_CARD:
+        xor     a
+        out     ($07), a        ; clear the sound interrupt latch
+        out     ($05), a        ; sound and sound interrupt off
+        ld      a, 1
+        out     ($06), a        ; GRAPHICS 4, DAC volume 0
+        ld      a, (SID_IOBASE)
+        add     a, 4
+        ld      c, a
+        ld      a, REG_SID_BASE
+        out     (c), a
+        ld      a, (SID_IOBASE)
+        add     a, 6
+        ld      c, a
+        ld      a, 1
+        out     (c), a
+        ld      a, (SID_IOBASE)
+        add     a, 5
+        ld      c, a
+        ld      b, 25
+MO_CARD_Z:
+        xor     a
+        out     (c), a
+        djnz    MO_CARD_Z
+        xor     a
+        ld      (SID_LAST), a
+        ei
+        ret
+
+MUSIC_START:
+        di
+        xor     a
+        ld      (SID_BLOCKEND), a
+        ld      a, PAGE_RAM         ; the tune lives in U2
+        out     ($02), a
+        call    setvint
+        ld      a, (SID_CARD)
+        or      a
+        jp      z, MS_NO_CARD
+        ; card path: the sound interrupt becomes a pure timer at ~495 Hz and
+        ; the record chain sends one record every 10 interrupts, the same
+        ; 50 records/s the software synth produced - the countdown is the same
+        ld      a, 10
+        ld      (SYN_MAINCYC+1), a ; 10 interrupts per record chain entry
+        ld      a, 1
+        ld      (SYN_INTCOPY+1), a ; one chain entry per record
+        ld      (SYN_INTCOPY+11), a
+MS_NO_CARD:
+        ld      a, 7
+        out     ($03), a
+        exx
+        ld      iy, $0000
+        ld      ix, $0000
+        ld      hl, $0000
+SID_CYC1CNT:
+        ld      de, $8013
+        ld      (SYN_PHASE1+1), hl
+        ld      (SYN_PHASE2+1), hl
+        ld      (SYN_PHASE3+1), hl
+        exx
+        ld      de, $DFF8-1-$2AA
+        ld      (siddata+1), de
+        ld      hl, input_buf
+        ld      de, $C000
+        ld      a, $80
+        call    decompressDataBlock
+        push    af
+        push    hl                  ; setplen destroys HL - keep the source pointer
+        ld      bc, ($0DFFE)
+        ld      h, $DF
+        call    setplen
+        pop     hl
+        pop     af
+        ld      (SID_SRCPTR), hl
+        ld      (SID_SHIFT), a
+        ld      (SID_DEST), de
+        ld      a, 1
+        ld      (chkunp), a
+        ld      (MUSIC_ON), a       ; the record player is running again
+        ld      a, (SID_CARD)
+        or      a
+        jp      nz, MS_CARD
+        ld      a, SND_DIV_LO
+        out     ($04), a
+        ld      a, SND_DIV_HI
+        out     ($05), a
+        jp      MS_PAGE
+MS_CARD:
+        ; master volume on right away, then the vSID register window of the
+        ; secondary bank (select $E0, increment 1), then arm the ~495 Hz
+        ; timer; the DAC stays silent
+        ld      a, (SID_IOBASE)
+        add     a, 4
+        ld      c, a
+        ld      a, REG_SID_BASE+$18
+        out     (c), a
+        inc     c
+        ld      a, 15
+        out     (c), a          ; master volume 15 (the firmware has no fade)
+        ld      a, (SID_IOBASE)
+        add     a, 4
+        ld      c, a
+        ld      a, REG_SID_BASE
+        out     (c), a
+        ld      a, (SID_IOBASE)
+        add     a, 6
+        ld      c, a
+        ld      a, 1
+        out     (c), a
+        ld      hl, CARD_LASTV ; fresh envelope state for every tune
+        ld      (CARD_LVP), hl
+        xor     a
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        ld      hl, CARD_HELD
+        ld      (CARD_HLP), hl
+        xor     a
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        ld      hl, CARD_ADV
+        ld      (CARD_ADP), hl
+        ld      a, CARD_AD
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        ld      (CARD_CURAD), a
+        exx
+        ld      e, 2            ; the first record comes after 3 interrupts
+        exx
+        ld      a, 1
+        out     ($06), a        ; GRAPHICS 4, DAC volume 0
+        ld      a, CARD_DIV_LO
+        out     ($04), a
+        ld      a, CARD_DIV_HI
+        out     ($05), a
+MS_PAGE:
+        ld      a, PAGE_GAME        ; the video page comes back
+        out     ($02), a
+        call    VIDEO_RESTORE       ; the ROM may have left another mode
+        im      1                   ; the handler lives at $0038
+        ei
+        call    SID_PREDECODE       ; unpack the next block right away
+        ret
+
+SID_POLL:
+        ld      a, (MUSIC_ON)
+        or      a
+        ret     z               ; stopped: never unpack (the tune buffer may
+                                ;   already hold a picture payload)
+        ld      a, (POLL_BUSY)
+        or      a
+        ret     nz
+        ld      a, 1
+        ld      (POLL_BUSY), a
+        ld      a, (TIME_UP)        ; the countdown ran out
+        or      a
+        jp      nz, TIME_OUT
+        ld      a, (TIME_ON)        ; refresh the clock once a second
+        or      a
+        jp      z, SP_NOCLOCK
+        ld      a, (TIME_SEC)
+        ld      b, a
+        ld      a, (TIME_SHOWN)
+        cp      b
+        jp      z, SP_NOCLOCK
+        call    CLOCK_DIGITS
+SP_NOCLOCK:
+        ld      a, (SID_BLOCKEND)
+        or      a
+        jp      z, SP_DONE
+        xor     a
+        ld      (SID_BLOCKEND), a
+        ; the handler already switched to the pre-decoded block, so only the
+        ; block after it has to be unpacked here
+        call    SID_PREDECODE
+        ld      a, (chkunp)
+        or      a
+        jp      nz, SP_DONE         ; the handler is playing - nothing to do
+        ; the handler had to park: install what was just unpacked and restart
+        ld      hl, (SID_NSID)
+        ld      a, h
+        or      l
+        jp      z, SP_DONE
+        di
+        ld      (siddata+1), hl
+        ld      hl, (SID_NCPV)
+        ld      a, l
+        ld      (cpvall+1), a
+        ld      a, h
+        ld      (cpvalh+1), a
+        ld      a, 1
+        ld      (chkunp), a
+        ei
+SP_DONE:
+        xor     a
+        ld      (POLL_BUSY), a
+        ret
+
+; ---------------------------------------------------------------------------
+; COUNTDOWN DISPLAY - static "IDŐ " on the bottom line of the screen, the
+;   digits are drawn in dark red
+;     CLOCK_FULL   : redraws the whole 8 character field (after a picture or
+;                    a new scene text)
+;     CLOCK_DIGITS : only M:SS (once a second, from SID_POLL)
+; ---------------------------------------------------------------------------
+CLOCK_BUILD:
+        ld      a, (TIME_ON)
+        or      a
+        ret     z
+        ld      a, (TIME_SEC)
+        ld      (TIME_SHOWN), a     ; the value the poll compares against
+        ld      hl, (TIME_SEC)
+        ld      b, 0                ; minutes
+ST_MIN:
+        ld      a, h
+        or      a
+        jp      nz, ST_SUB
+        ld      a, l
+        cp      60
+        jp      c, ST_DIGITS
+ST_SUB:
+        ld      de, 60
+        or      a
+        sbc     hl, de
+        inc     b
+        jp      ST_MIN
+ST_DIGITS:
+        ld      c, 0
+ST_TENS:
+        cp      10
+        jp      c, ST_TENS_END
+        sub     10
+        inc     c
+        jp      ST_TENS
+ST_TENS_END:
+        ld      e, a                ; ones
+        ld      hl, CLOCKBUF
+        ld      (hl), 73            ; 'I'
+        inc     hl
+        ld      (hl), 68            ; 'D'
+        inc     hl
+        ld      (hl), 133           ; 'Ő'
+        inc     hl
+        ld      (hl), 32
+        inc     hl
+        ld      a, b
+        add     a, 48
+        ld      (hl), a
+        inc     hl
+        ld      (hl), 58            ; ':'
+        inc     hl
+        ld      a, c
+        add     a, 48
+        ld      (hl), a
+        inc     hl
+        ld      a, e
+        add     a, 48
+        ld      (hl), a
+        ret
+
+CLOCK_FULL:
+        call    CLOCK_BUILD
+        ld      a, (TIME_ON)
+        or      a
+        ret     z
+        ld      hl, CLOCKBUF
+        ld      de, CLOCK_VRAM
+        ld      b, 8
+        jp      CLOCK_DRAW
+
+CLOCK_DIGITS:
+        call    CLOCK_BUILD
+        ld      a, (TIME_ON)
+        or      a
+        ret     z
+        ld      hl, CLOCKBUF+4
+        ld      de, CLOCK_VRAM+8
+        ld      b, 4
+CLOCK_DRAW:
+        ld      a, (TXT_COL)        ; the clock colour must not leak into the
+        push    af                  ;   text that is being drawn
+        ld      a, 2                ; dark red
+        ld      (TXT_COL), a
+CD_LOOP:
+        ld      a, (hl)
+        push    hl
+        call    DRAW_CHAR
+        pop     hl
+        inc     hl
+        inc     de
+        inc     de
+        djnz    CD_LOOP
+        pop     af
+        ld      (TXT_COL), a
+        ret
+
+; ---------------------------------------------------------------------------
+; TIME_OUT - the countdown reached zero
+;   the screen drains its colours first (red, yellow, white, black - one
+;   second each), then the game over picture is loaded while the palette is
+;   still black, so the picture appears at once in its real colours
+; ---------------------------------------------------------------------------
+TIME_OUT:
+        ld      sp, STACK_TOP       ; the abandoned caller chain is dropped
+        xor     a
+        ld      (POLL_BUSY), a
+        ld      (TIME_UP), a        ; SID_POLL must not jump here again
+        ld      (TIME_ON), a        ; the clock stops
+        ld      a, 1
+        ld      (TF_BLACK), a       ; palette stays black until the picture is in
+        call    TIME_FX
+        jp      SHOW_DEFEAT
+
+; A = palette value for all four entries
+TF_ALL:
+        out     ($60), a
+        out     ($61), a
+        out     ($62), a
+        out     ($63), a
+        ret
+
+; B = number of sound interrupts (the same tick the countdown uses, so the
+;   wait does not depend on how much CPU time the record player takes)
+TF_WAIT:
+        halt
+        call    SID_POLL
+        djnz    TF_WAIT
+        ret
+
+; the time absorption: every colour of the screen goes red, then yellow,
+; then white, finally black (the border follows the same colours);
+;   50 ticks per colour (the countdown counts 75 interrupts as one second)
+TF_TICKS        equ     100
+; the card runs the sound interrupt at ~495 Hz instead of ~10280 Hz, so the
+; same real time per colour needs proportionally fewer ticks
+TF_TICKS_CARD   equ     5
+TF_SET_TICKS:
+        ld      a, (SID_CARD)
+        or      a
+        ld      b, TF_TICKS
+        ret     z
+        ld      b, TF_TICKS_CARD
+        ret
+TIME_FX:
+        ld      a, $88              ; border: red
+        out     ($00), a
+        ld      a, $44
+        call    TF_ALL
+        call    TF_SET_TICKS
+        call    TF_WAIT
+        ld      a, $A8              ; border: yellow
+        out     ($00), a
+        ld      a, $54
+        call    TF_ALL
+        call    TF_SET_TICKS
+        call    TF_WAIT
+        ld      a, $AA              ; border: white
+        out     ($00), a
+        ld      a, $55
+        call    TF_ALL
+        call    TF_SET_TICKS
+        call    TF_WAIT
+        xor     a                   ; border and screen: black
+        out     ($00), a
+        call    TF_ALL
+        ld      b, TF_TICKS/5       ; only a short beat before the picture
+        ld      a, (SID_CARD)
+        or      a
+        jp      z, TF_WAIT
+        ld      b, 1
+        jp      TF_WAIT
+
+; ---------------------------------------------------------------------------
+; SID_PREDECODE - unpack the block after the next one while the music plays
+;   (it runs right after a window was installed, so the switch is instant)
+; ---------------------------------------------------------------------------
+SID_PREDECODE:
+        ld      hl, (SID_SRCPTR)
+        ; the payload has to still hold the next block: every decode must start
+        ; on a real block boundary, otherwise the decoder produces garbage and a
+        ; long match can copy over the whole memory
+        ld      de, input_buf
+        or      a
+        sbc     hl, de              ; HL = offset inside the payload
+        jp      c, SID_PRE_TOP      ; before the buffer (defensive)
+        LD      DE, 32              ; a block is never shorter than this
+        add     hl, de              ; offset + 32
+        jp      c, SID_PRE_TOP
+        ld      de, (SID_LEN)
+        or      a
+        sbc     hl, de
+        jp      nc, SID_PRE_TOP     ; no room for a block: start the tune again
+        ld      hl, (SID_SRCPTR)
+        ld      de, (SID_DEST)
+        ld      a, (SID_SHIFT)
+        push    af                  ; shift register of the decoder
+        push    hl                  ; compressed source
+        push    de                  ; destination of this block
+        ld      a, PAGE_RAM         ; the tune lives in U2
+        out     ($02), a
+        pop     de
+        pop     hl
+        pop     af
+        call    decompressDataBlock
+        push    af
+        push    hl
+        ld      a, PAGE_GAME        ; the video page comes back
+        out     ($02), a
+        pop     hl
+        pop     af
+        ld      (SID_SHIFT), a
+        ld      (SID_SRCPTR), hl
+        ld      (SID_DEST), de      ; the other 8K buffer
+        ; the next block must come from inside the tune payload
+        ld      bc, input_buf
+        or      a
+        sbc     hl, bc
+        jp      c, SID_PRE_TOP      ; before the buffer
+        ld      bc, (SID_LEN)
+        or      a
+        sbc     hl, bc
+        jp      nc, SID_PRE_TOP     ; past the end of the tune
+SID_PRE_WINDOW:
+        ; the block just decoded sits at (next destination) xor $2000
+        ld      a, d
+        xor     $20
+        ld      h, a
+        ld      l, e
+        ; BC = length word at the end of that block (record count shrink)
+        push    hl
+        ld      de, $1FFE
+        add     hl, de
+        ld      c, (hl)
+        inc     l
+        ld      b, (hl)
+        pop     hl
+        ; trigger = block + $1FF8 - BC, records start at block + $1D4E
+        push    hl
+        ld      de, $1FF8
+        add     hl, de
+        or      a
+        sbc     hl, bc
+        ld      (SID_NCPV), hl
+        pop     hl
+        ld      de, $1D4D         ; record start - 1 (the handler increments first)
+        add     hl, de
+        ld      (SID_NSID), hl
+        ret
+SID_PRE_TOP:
+        ; end of the tune: unpack the first block again (into the buffer that
+        ; holds the junk block just read past the payload) and use its window;
+        ; no second end-of-tune check, otherwise a short tune would loop here
+        ld      hl, input_buf
+        ld      (SID_SRCPTR), hl
+        ld      de, (SID_DEST)
+        ld      a, d
+        xor     $20
+        ld      d, a
+        ld      e, 0
+        ld      (SID_DEST), de
+        ; the decoder takes its shift register in A, so the paging write must
+        ; not clobber it (a wrong shift register decodes garbage and the block
+        ; copy then runs over the whole memory)
+        ld      a, $80
+        ld      (SID_SHIFT), a
+        push    af
+        ld      a, PAGE_RAM
+        out     ($02), a
+        pop     af
+        call    decompressDataBlock
+        push    af
+        push    hl
+        ld      a, PAGE_GAME
+        out     ($02), a
+        pop     hl
+        pop     af
+        ld      (SID_SHIFT), a
+        ld      (SID_SRCPTR), hl
+        ld      (SID_DEST), de
+        jp      SID_PRE_WINDOW
+
+IRQ_SAVE:
+        ld      hl, $0038
+        ld      de, savexos
+        ld      bc, 3
+        ldir
+        ret
+
+IRQ_SET_SID:
+        ld      a, $C3
+        ld      ($0038), a
+        ld      a, (SID_CARD)
+        or      a
+        ld      hl, SYN_IRQMAIN
+        jp      z, IQ_SOFT
+        ld      hl, CARD_IRQ
+IQ_SOFT:
+        ld      ($0039), hl
+        im      1                   ; the ROM calls may have changed it
+        ret
+
+IRQ_SET_FX:
+        ld      a, $C3
+        ld      ($0038), a
+        ld      hl, FX_IRQ
+        ld      ($0039), hl
+        ret
+
+IRQ_RESTORE:
+        ld      hl, savexos
+        ld      de, $0038
+        ld      bc, 3
+        ldir
+        ret
+
+setplen:
+        ld      l, $F8
+        or      a
+        sbc     hl, bc
+        ld      a, l
+        ld      (cpvall+1), a
+        ld      a, h
+        ld      (cpvalh+1), a
+        xor     a
+        ld      (chkunp), a
+        ret
+
+chkunp:         db      $00
+
+; ---------------------------------------------------------------------------
+; EXOMIZER DECOMPRESSOR (reference, unchanged)
+;   HL = source-1, DE = destination, A = shift register, Z = 0 after the
+;   last block
+; ---------------------------------------------------------------------------
+BLOCK_SIZE      equ     $2000
+nLengthSlots    equ     8
+nOffs1Slots     equ     4
+nOffs2Slots     equ     8
+maxOffs3Slots   equ     32
+
+decompressDataBlock:
+        ld      (decompressReadPos), hl
+        ld      b, 18
+        call    REV_LOOP
+        srl     l
+        bit     0, l
+        push    af
+        jr      nc, DDB_RAWBLOCK
+        ld      b, 2
+        call    readBits8
+        ld      c, a
+        ld      a, 2
+        add     a, l
+        ld      b, a
+        ld      (offs3PrefixSize), a
+        ld      a, $01
+DDB_SLOTBITS:
+        rlca
+        djnz    DDB_SLOTBITS
+        add     a, nLengthSlots + nOffs1Slots + nOffs2Slots - 3
+        ld      b, a
+        ld      hl, decodeTablesBegin
+        push    de
+DDB_TABLE_START:
+        ld      de, 1
+DDB_TABLE_SLOT:
+        ld      a, c
+        ld      c, $10
+DDB_PREFIX:
+        add     a, a
+        call    z, readCompressedByte
+        rl      c
+        jr      nc, DDB_PREFIX
+        inc     c
+        ld      (hl), c
+        inc     l
+        ld      (hl), e
+        inc     l
+        ld      (hl), d
+        inc     l
+        push    hl
+        ld      hl, 1
+        db      $FE
+DDB_NEWBASE:
+        add     hl, hl
+        dec     c
+        jr      nz, DDB_NEWBASE
+        ld      c, a
+        add     hl, de
+        ex      de, hl
+        pop     hl
+        ld      a, l
+        cp      $18
+        jr      z, DDB_TABLE_START
+        cp      $24
+        jr      z, DDB_TABLE_START
+        cp      $3C
+        jr      z, DDB_TABLE_START
+        djnz    DDB_TABLE_SLOT
+        pop     de
+        ld      a, c
+        jr      DDB_MAIN
+DDB_RAWBLOCK:
+        ld      bc, BLOCK_SIZE
+        jr      DDB_COPYSEQ
+DDB_BLOCKEND:
+        ld      c, a
+        ld      a, d
+        and     BLOCK_SIZE/256-1
+        ld      a, c
+        jr      nz, DDB_MAIN
+        ld      a, d
+        or      $C0
+        ld      d, a
+        ld      hl, (decompressReadPos)
+        pop     af
+        ld      a, c
+        ret
+DDB_LITERAL:
+        ld      hl, (decompressReadPos)
+        inc     hl
+        ldi
+        dec     hl
+        ld      (decompressReadPos), hl
+DDB_LOOP:
+        inc     e
+        dec     e
+        jr      z, DDB_BLOCKEND
+DDB_MAIN:
+        add     a, a
+        call    z, readCompressedByte
+        jr      nc, DDB_LITERAL
+        ld      l, $F8
+DDB_LENPREFIX:
+        add     a, a
+        call    z, readCompressedByte
+        jr      nc, copyLZMatch
+        inc     l
+        jr      nz, DDB_LENPREFIX
+        ld      b, 8
+        call    RB8_LOOP
+        ld      c, 17
+        ld      h, b
+        add     hl, bc
+        ld      c, l
+        ld      b, h
+DDB_COPYSEQ:
+        ld      hl, (decompressReadPos)
+        inc     hl
+        ldir
+        dec     hl
+        ld      (decompressReadPos), hl
+        jr      DDB_LOOP
+
+copyLZMatch:
+        push    de
+        ld      b, $18
+        call    readEncodedValue
+        ld      (LZ_LENGTH + 1), hl
+        dec     h
+        jp      p, LZ_LEN3
+        ld      b, l
+        djnz    LZ_LEN1
+        ld      bc, $0200+$18
+        jp      LZ_DECODE_OFFS
+LZ_LEN1:
+        djnz    LZ_LEN3
+        ld      bc, $0300+$24
+LZ_DECODE_OFFS:
+        call    readBits8
+        ld      b, c
+        call    readEncodedValue
+        pop     de
+        ld      c, l
+        ld      b, h
+        ld      l, e
+        ld      h, d
+        sbc     hl, bc
+        set     6, h
+LZ_LENGTH:
+        ld      bc, 0
+        add     hl, bc
+        jr      c, LZ_SPLIT
+        sbc     hl, bc
+        ldir
+        jp      DDB_LOOP
+LZ_LEN3:
+        ld      bc, $0400+$3C
+        jp      LZ_DECODE_OFFS
+LZ_SPLIT:
+        push    af
+        push    hl
+        xor     a
+        sbc     hl, bc
+        sub     l
+        ld      c, a
+        sbc     a, h
+        sub     c
+        ld      b, a
+        ldir
+        pop     bc
+        ld      a, c
+        or      b
+        jr      z, LZ_SPLIT2
+        ld      h, $C0
+        ldir
+LZ_SPLIT2:
+        pop     af
+        jp      DDB_LOOP
+
+readEncodedValue:
+        ld      e, a
+        ld      a, l
+        add     a, a
+        add     a, l
+        add     a, b
+        ld      l, a
+        ld      a, e
+        ld      h, DECODE_P
+        ld      b, (hl)
+        inc     l
+        ld      e, (hl)
+        inc     l
+        djnz    REV_EXTRABITS
+        ld      h, (hl)
+        ld      l, e
+        ret
+REV_EXTRABITS:
+        ld      d, (hl)
+        ld      hl, 0
+REV_LOOP:
+        add     a, a
+        jr      z, REV_REFILL
+        adc     hl, hl
+        djnz    REV_LOOP
+        add     hl, de
+        ret
+REV_REFILL:
+        call    readCompressedByte
+        adc     hl, hl
+        djnz    REV_LOOP
+        add     hl, de
+        ret
+
+readBits8:
+        ld      l, 0
+RB8_LOOP:
+        add     a, a
+        jr      z, RB8_REFILL
+        rl      l
+        djnz    RB8_LOOP
+        ret
+RB8_REFILL:
+        call    readCompressedByte
+        rl      l
+        dec     b
+        ret     z
+RB8_CONT:
+        rla
+        rl      l
+        djnz    RB8_CONT
+        ret
+
+readCompressedByte:
+        ld      a, (decompressReadPos)
+        inc     a
+        ld      (decompressReadPos), a
+        jr      z, RCB_NEXTPAGE
+RCB_READ:
+        ld      a, (0000h)
+        rla
+        ret
+RCB_NEXTPAGE:
+        ld      a, (decompressReadPos+1)
+        inc     a
+        ld      (decompressReadPos+1), a
+        jr      RCB_READ
+
+decompressReadPos equ RCB_READ+1
+offs3PrefixSize equ LZ_LEN3+2
+
+; ---------------------------------------------------------------------------
+; SID WAVE TABLES (reference) - DE = table start address
+; ---------------------------------------------------------------------------
+sidWaveTables:
+        ld      c, 1
+WVT_PAGE:
+        ld      hl, $0080
+WVT_BYTE:
+        ex      de, hl
+        ld      b, h
+        ld      a, h
+        add     a, $0F
+        ld      h, a
+        ld      (hl), d
+        ld      h, b
+        ld      b, l
+        ld      a, l
+        rra
+        jr      nc, WVT_TRIADDR
+        cpl
+WVT_TRIADDR:
+        ld      l, a
+        ld      (hl), d
+        ld      l, b
+        ex      de, hl
+        ld      b, 0
+        add     hl, bc
+        inc     e
+        jr      nz, WVT_BYTE
+        inc     d
+WVT_NEXTPAGE:
+        inc     c
+        bit     4, c
+        jr      z, WVT_PAGE
+        ld      de, triangletable+$1E00
+WVT_NOISE:
+        ld      c, $12
+        ld      hl, $3456
+WVT_NOISEBYTE:
+        ld      b, c
+        ld      a, h
+        srl     b
+        rra
+        srl     b
+        rra
+        ld      b, a
+        ld      a, h
+        add     a, a
+        ld      a, c
+        rla
+        xor     b
+        ld      c, h
+        ld      h, l
+        ld      l, a
+        ld      a, d
+        sub     (triangletable+$1E00)/256-1  ; page of the noise table - 1
+        rla
+        push    bc
+        push    hl
+        ld      c, l
+        ld      b, 0
+        add     a, a
+        add     a, a
+        add     a, a
+        ld      h, a
+        jr      c, WVT_SH1
+        ld      l, b
+WVT_SH1:
+        add     hl, hl
+        jr      nc, WVT_SH2
+        add     hl, bc
+WVT_SH2:
+        add     hl, hl
+        jr      nc, WVT_SH3
+        add     hl, bc
+WVT_SH3:
+        add     hl, hl
+        jr      nc, WVT_SH4
+        add     hl, bc
+WVT_SH4:
+        add     hl, hl
+        jr      nc, WVT_SH5
+        add     hl, bc
+WVT_SH5:
+        add     hl, hl
+        jr      nc, WVT_SH6
+        add     hl, bc
+WVT_SH6:
+        ld      a, h
+        sla     l
+        adc     a, b
+        pop     hl
+        pop     bc
+        srl     a
+        ld      (de), a
+        inc     e
+        jr      nz, WVT_NOISEBYTE
+        inc     d
+        ld      a, d
+        cp      voltabv/256
+        jr      nz, WVT_NOISEBYTE
+        ret
+
+; ---------------------------------------------------------------------------
+; SID SYNTH (reference) - runs from the $0038 interrupt
+; ---------------------------------------------------------------------------
+videoIRQ:
+sidSynth:
+        ret
+        ret
+        ret
+
+SYN_MAINCYC:    ld      e, 25
+        exx
+        ei
+        ex      af, af'
+        push    af
+SYN_INTCOPY:    ld      a, 10
+        dec     a
+        jr      z, SYN_COPYRELOAD
+        ld      (SYN_INTCOPY + 1), a
+        pop     af
+        ret
+SYN_COPYRELOAD: ld      a, 10
+SYN_COPYSET:    ld      (SYN_INTCOPY + 1), a
+SYN_CALLIRQ:
+        di                      ; the record copy must not be interrupted:
+        push    bc              ;   a nested entry would corrupt the wave
+        push    hl              ;   table and the phase patch (rare clicks)
+        jp      videoIRQHandler
+SYN_RET1:
+        pop     de
+SYN_RET2:
+        pop     hl
+        pop     bc
+        pop     af
+        ret
+
+SYN_IRQMAIN:
+        ex      af, af'
+        exx
+        out     ($07), a
+SYN_PHASE1:     ld      bc, $0000
+        add     ix, bc
+        ld      a, ixh
+SYN_WAVE1:      ld      bc, $4000
+        ld      c, a
+        ld      a, (bc)
+        ld      d, a
+SYN_PHASE2:     ld      bc, $0000
+        add     iy, bc
+        ld      a, iyh
+SYN_WAVE2:      ld      bc, $4000
+        ld      c, a
+        ld      a, (bc)
+        add     a, d
+        ld      d, a
+SYN_PHASE3:     ld      bc, $0000
+        add     hl, bc
+        ld      a, h
+SYN_WAVE3:      ld      bc, $4000
+        ld      c, a
+        ld      a, (bc)
+        add     a, d
+        ld      c, a
+        ld      b, VOLTABV_P
+        ld      a, (bc)
+SYN_DAC:        ld      (SID_LAST), a
+                out     ($06), a
+        dec     e
+        jr      z, SYN_MAINCYC
+        exx
+        ex      af, af'
+        ei
+        ret
+
+; CARD_IRQ - the $0038 vector on the card path: the sound interrupt is a
+; pure timer here, no sample is computed, it only feeds the record chain
+; (one record per 10 interrupts at ~495 Hz = 50 records/s).  The software
+; synth keeps its own untouched entry point, so it costs not a single cycle
+; more than before the card support existed.
+CARD_IRQ:
+        ex      af, af'
+        exx
+        out     ($07), a
+        dec     e
+        jp      z, SYN_MAINCYC
+        exx
+        ex      af, af'
+        ei
+        ret
+
+maincyc         equ SYN_MAINCYC+1
+intcopy         equ SYN_INTCOPY
+
+; ---------------------------------------------------------------------------
+; BUILDIV (reference) - frequency multiplier table
+; ---------------------------------------------------------------------------
+buildiv:
+        ld      hl, freqmulttable
+divvalx:
+        ld      c, DIV_VAL
+        call    D_Times_C
+        ld      (hl), a
+        inc     h
+        ld      (hl), c
+        dec     h
+        inc     l
+        jr      nz, divvalx
+        ret
+
+D_Times_C:
+        xor     a
+        ld      b, 8
+DTM_LOOP:
+        add     a, a
+        rl      c
+        jr      nc, DTM_NEXT
+        add     a, l
+        jr      nc, DTM_NEXT
+        inc     c
+DTM_NEXT:
+        djnz    DTM_LOOP
+        ret
+
+; ---------------------------------------------------------------------------
+; VIDEO IRQ HANDLER (reference) - one .m64 record per sample
+; ---------------------------------------------------------------------------
+videoIRQHandler:
+IRQ_SIDCTL:     push    de
+        ; --- countdown: the record player runs exactly 50 times a second
+        ld      a, (TIME_ON)
+        or      a
+        jp      z, IRQ_NOCLK
+        ld      a, (TIME_TICK)
+        dec     a
+        ld      (TIME_TICK), a
+        jp      nz, IRQ_NOCLK
+        ld      a, TIME_TICK_RELOAD
+        ld      (TIME_TICK), a
+        ld      hl, (TIME_SEC)
+        ld      a, h
+        or      l
+        jp      z, IRQ_NOCLK
+        dec     hl
+        ld      (TIME_SEC), hl
+        ld      a, h
+        or      l
+        jp      nz, IRQ_NOCLK
+        ld      a, 1
+        ld      (TIME_UP), a
+IRQ_NOCLK:
+siddata:        ld      hl, $0000
+        inc     hl
+        ld      a, l
+cpvall:         cp      $AA
+        jr      nz, nosngfn
+        ld      a, h
+cpvalh:         cp      $02
+        jr      nz, nosngfn
+        ld      a, (chkunp)
+        or      a
+        jp      z, ctldone
+        ; block exhausted: switch to the pre-decoded block in place so the
+        ; player does not miss a record; the main loop only unpacks the block
+        ; after that one (SID_BLOCKEND)
+        ld      hl, (SID_NSID)
+        ld      a, h
+        or      l
+        jp      z, IRQ_PARK    ; nothing unpacked yet - stop until SID_POLL runs
+        ld      (siddata+1), hl
+        ld      de, (SID_NCPV)
+        ld      a, e
+        ld      (cpvall+1), a
+        ld      a, d
+        ld      (cpvalh+1), a
+        push    hl
+        ld      hl, 0
+        ld      (SID_NSID), hl
+        pop     hl
+        ld      a, 1
+        ld      (SID_BLOCKEND), a
+        jp      nosngfn
+IRQ_PARK:
+        xor     a
+        ld      (chkunp), a
+        ld      a, 1
+        ld      (SID_BLOCKEND), a
+        jp      ctldone
+nosngfn:
+        ld      (siddata+1), hl
+        ld      a, (SID_CARD)
+        or      a
+        jp      nz, CARD_WRITE
+        ld      de, $10000-$2AA
+        ld      b, (hl)
+        add     hl, de
+        ld      c, (hl)
+        add     hl, de
+        push    bc
+        ld      b, (hl)
+        add     hl, de
+        ld      c, (hl)
+        add     hl, de
+        push    bc
+        ld      b, (hl)
+        add     hl, de
+        ld      c, (hl)
+        add     hl, de
+        push    bc
+        ld      b, (hl)
+        add     hl, de
+        ld      c, (hl)
+        add     hl, de
+        push    bc
+        ld      b, (hl)
+        add     hl, de
+        ld      c, (hl)
+        add     hl, de
+        ld      a, (hl)
+        add     hl, de
+        ld      e, (hl)
+        ld      d, a
+        ld      l, d
+        ld      h, FREQ_P
+        ld      d, FREQ2_P
+        ld      a, (de)
+        scf
+        adc     a, (hl)
+        inc     h
+        ld      h, (hl)
+        jr      nc, IRQ_FREQ1
+        inc     h
+IRQ_FREQ1:
+        srl     h
+        rra
+        ld      l, a
+        or      a
+        ld      e, c
+        inc     d
+        ld      a, (de)
+        rra
+        jr      c, pulse1
+        ld      (otherw+2), a
+        di
+        ld      (SYN_PHASE1+1), hl
+        ld      hl, otherw
+        jp      wavtab1
+pulse1:
+        ld      (pulsevl+1), a
+        ld      a, b
+        ld      (pulsew+1), a
+        di
+        ld      (SYN_PHASE1+1), hl
+        ld      hl, pulsew
+wavtab1:
+        ld      de, SYN_WAVE1
+        ldi
+        ldi
+        ldi
+        ldi
+        ldi
+        pop     de
+        ld      l, d
+        ld      h, FREQ_P
+        ld      d, FREQ2_P
+        ld      a, (de)
+        scf
+        adc     a, (hl)
+        inc     h
+        ld      h, (hl)
+        jr      nc, IRQ_FREQ2
+        inc     h
+IRQ_FREQ2:
+        srl     h
+        rra
+        ld      l, a
+        pop     bc
+        or      a
+        ld      e, c
+        inc     d
+        ld      a, (de)
+        rra
+        jr      c, pulse2
+        ld      (otherw+2), a
+        di
+        ld      (SYN_PHASE2+1), hl
+        ld      hl, otherw
+        jp      wavtab2
+pulse2:
+        ld      (pulsevl+1), a
+        ld      a, b
+        ld      (pulsew+1), a
+        di
+        ld      (SYN_PHASE2+1), hl
+        ld      hl, pulsew
+wavtab2:
+        ld      de, SYN_WAVE2
+        ldi
+        ldi
+        ldi
+        ldi
+        ldi
+        pop     de
+        ld      l, d
+        ld      h, FREQ_P
+        ld      d, FREQ2_P
+        ld      a, (de)
+        scf
+        adc     a, (hl)
+        inc     h
+        ld      h, (hl)
+        jr      nc, IRQ_FREQ3
+        inc     h
+IRQ_FREQ3:
+        srl     h
+        rra
+        ld      l, a
+        pop     bc
+        or      a
+        ld      e, c
+        inc     d
+        ld      a, (de)
+        rra
+        jr      c, pulse3
+        ld      (otherw+2), a
+        di
+        ld      (SYN_PHASE3+1), hl
+        ld      hl, otherw
+        jp      wavtab3
+pulse3:
+        ld      (pulsevl+1), a
+        ld      a, b
+        ld      (pulsew+1), a
+        di
+        ld      (SYN_PHASE3+1), hl
+        ld      hl, pulsew
+wavtab3:
+        ld      de, SYN_WAVE3
+        ldi
+        ldi
+        ldi
+        ldi
+        ldi
+ctldone:
+        ei                      ; the record copy is complete again
+        pop     de
+        jp      SYN_RET2
+
+; ---------------------------------------------------------------------------
+; CARD_WRITE - vSID player: send one .m64 record to the card registers
+;   HL = record base, 12 bytes at stride 682 (rows: ch1 flo/fhi/volw/pwm,
+;   ch2 ..., ch3 ...).  The 25 vSID registers $E0+$00..$18 are written through
+;   the secondary register bank (selected once per record, auto-increment 1,
+;   so a main-context register write can never be split).
+;   volw: b7 = ring mod, b6-b5 = waveform (0 tri, 1 saw, 2 pulse, 3 noise),
+;   b4-b0 = volume 0..31.  The vSID has no per-voice volume register, so the
+;   volume becomes the SID sustain level (0..15) with attack/decay = 0 and
+;   the gate on; a silent voice gets ctrl = 0.
+; ---------------------------------------------------------------------------
+CARD_WRITE:
+        ld      a, (SID_IOBASE)
+        add     a, 4            ; secondary register select
+        ld      c, a
+        ld      a, REG_SID_BASE
+        out     (c), a
+        ; copy the record into U0: the rows run DOWNWARD from the record base
+        ; (the record handler reads row 11 first, stride -682), the row order
+        ; is ch1 flo/fhi/volw/pwm, ch2 ..., ch3 ... (verified against the
+        ; .dmp register dumps), so the buffer is filled from the end:
+        ;   buf+11 = ch3 pwm (row 11), buf+10 = ch3 volw (row 10), ...
+        ;   buf+0  = ch1 flo (row 0)
+        ld      de, CARD_BUF+11
+        ld      bc, $10000-682
+        ld      a, (hl)         ; row 11 = ch3 pwm
+        ld      (de), a
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 10 = ch3 volw
+        ld      (de), a
+        ld      (CARD_VR+4), hl ; the volw row address (for the fade scan)
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 9 = ch3 fhi
+        ld      (de), a
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 8 = ch3 flo
+        ld      (de), a
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 7 = ch2 pwm
+        ld      (de), a
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 6 = ch2 volw
+        ld      (de), a
+        ld      (CARD_VR+2), hl ; the volw row address (for the fade scan)
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 5 = ch2 fhi
+        ld      (de), a
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 4 = ch2 flo
+        ld      (de), a
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 3 = ch1 pwm
+        ld      (de), a
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 2 = ch1 volw
+        ld      (de), a
+        ld      (CARD_VR+0), hl ; the volw row address (for the fade scan)
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 1 = ch1 fhi
+        ld      (de), a
+        dec     de
+        add     hl, bc
+        ld      a, (hl)         ; row 0 = ch1 flo
+        ld      (de), a
+        ; the data port is the register select + 1 (BC held the stride)
+        ld      a, (SID_IOBASE)
+        add     a, 5
+        ld      c, a
+        xor     a
+        ld      (CARD_REST), a  ; no restarting voice yet
+        ld      hl, CARD_LASTV  ; the per-voice state pointers start over
+        ld      (CARD_LVP), hl
+        ld      hl, CARD_HELD
+        ld      (CARD_HLP), hl
+        ld      hl, CARD_ADV
+        ld      (CARD_ADP), hl
+        ld      hl, CARD_VR
+        ld      (CARD_VRP), hl
+        ld      a, $01
+        ld      (CARD_VBIT), a
+        ld      hl, CARD_BUF
+        call    CW_VOICE
+        ld      a, $02
+        ld      (CARD_VBIT), a
+        ld      hl, CARD_BUF+4
+        call    CW_VOICE
+        ld      a, $04
+        ld      (CARD_VBIT), a
+        ld      hl, CARD_BUF+8
+        call    CW_VOICE
+        ; filter registers $15-$17 are not implemented by the vSID,
+        ; $18 is the master volume
+        xor     a
+        out     (c), a
+        out     (c), a
+        out     (c), a
+        ld      a, 15
+        out     (c), a
+        ; restarting voices released with a gate-off ctrl above: raise the
+        ; gate again in the same record so the note starts immediately
+        ld      a, (CARD_REST)
+        or      a
+        jp      z, ctldone
+        ld      hl, CARD_BUF
+        ld      d, $01          ; restart flag bit of voice 0
+        ld      e, REG_SID_BASE+4 ; ctrl register of voice 0
+CW_ALOOP:
+        push    de
+        push    hl
+        ld      a, (CARD_REST)
+        and     d
+        jp      z, CW_ANEXT
+        ld      a, (SID_IOBASE) ; select the ctrl register again
+        add     a, 4
+        ld      c, a
+        ld      a, e
+        out     (c), a
+        inc     c               ; data port (C must survive: BC is not touched)
+        inc     hl              ; the volw byte of this voice
+        inc     hl
+        ld      b, (hl)
+        dec     hl
+        dec     hl
+        push    de
+        call    CW_WAVE         ; A = waveform + ring (clobbers D, E)
+        pop     de
+        or      $01             ; gate: the envelope attacks
+        out     (c), a
+CW_ANEXT:
+        pop     hl
+        pop     de
+        ld      a, l
+        add     a, 4            ; next voice in the record buffer
+        ld      l, a
+        ld      a, e
+        add     a, 7            ; next voice ctrl register
+        ld      e, a
+        sla     d
+        cp      REG_SID_BASE+4+21 ; all three voices done?
+        jp      nz, CW_ALOOP
+        jp      ctldone
+
+; CW_VOICE - HL = 4 record bytes (flo/fhi/volw/pwm), C = data port,
+;   CARD_VBIT = the restart flag bit of this voice:
+;   writes flo, fhi, pw lo, pw hi, ctrl, AD, SR - the auto-increment follows.
+;   The volume becomes the SID sustain level (0..15), the low nibble of SR
+;   is the release (0 = fastest).  A SID envelope never rises once it is in
+;   sustain, so the gate is restarted whenever the volume moves above the
+;   held level + 1: the ctrl is written without the gate (release, R = 0),
+;   the voice is flagged in CARD_REST and the gate is raised again at the
+;   end of the SAME record.  Percussive jumps (>= 8 in one record) attack
+;   fast (A = 1), a gentle start is checked with CW_SCAN: a long fade-in
+;   gets a slow attack (A = 14) that follows the fade.  Silent voices get
+;   ctrl = 0.
+CW_VOICE:
+        ld      a, (hl)         ; flo
+        out     (c), a
+        inc     hl
+        ld      a, (hl)         ; fhi
+        out     (c), a
+        inc     hl
+        ld      b, (hl)         ; volw
+        inc     hl
+        ld      e, (hl)         ; pwm
+        inc     hl
+        ld      a, e            ; 8 bit pulse width -> 12 bit SID value
+        and     $0F
+        rrca
+        rrca
+        rrca
+        rrca
+        out     (c), a          ; pw lo = (pwm << 4) & $FF
+        ld      a, e
+        rrca
+        rrca
+        rrca
+        rrca
+        and     $0F
+        out     (c), a          ; pw hi = pwm >> 4
+        ; the volume state of this voice decides the gate.  The vSID
+        ; envelope can never rise while it holds the sustain (verified in
+        ; the firmware), so the gate is restarted whenever the volume moves
+        ; above the held level + 1; a long fade-in (like the throne room
+        ; intro) keeps the gate rising and gets a slow attack instead
+        ld      a, b
+        and     $1F             ; current volume 0..31
+        ld      d, a
+        ld      hl, (CARD_LVP)
+        ld      e, (hl)         ; previous volume
+        ld      (hl), d         ; remember the current one
+        inc     hl
+        ld      (CARD_LVP), hl
+        ld      a, d
+        or      a
+        jp      z, CW_SILENT
+        ld      hl, (CARD_HLP)
+        ld      a, (hl)         ; the held volume of this voice
+        or      a
+        jp      z, CW_RESTART   ; a fresh note
+        ld      a, d
+        sub     (hl)            ; volume - held
+        cp      2
+        jp      nc, CW_RERISE   ; the held envelope cannot follow up
+CW_GATEON:
+        ld      a, (CARD_VBIT)
+        cpl                     ; clear this voice's restart flag
+        ld      e, a
+        ld      a, (CARD_REST)
+        and     e
+        ld      (CARD_REST), a
+        ld      hl, (CARD_HLP)
+        ld      a, (hl)
+        cp      d
+        jp      c, CW_GON_NX    ; held below the volume: keep it
+        jp      z, CW_GON_NX
+        ld      (hl), d         ; falling: held follows the volume down
+CW_GON_NX:
+        inc     hl
+        ld      (CARD_HLP), hl
+        ld      hl, (CARD_ADP)
+        ld      a, (hl)         ; the attack chosen when the note started
+        ld      (CARD_CURAD), a
+        inc     hl
+        ld      (CARD_ADP), hl
+        ld      hl, (CARD_VRP)
+        inc     hl
+        inc     hl
+        ld      (CARD_VRP), hl
+        call    CW_WAVE         ; A = waveform + ring
+        or      $01             ; gate
+        out     (c), a          ; ctrl
+        jp      CW_ADSR
+CW_RESTART:
+        ld      a, d
+        sub     e               ; volume - previous volume
+        cp      8               ; a percussive jump: fast attack
+        jp      nc, CW_RA_FAST
+        ; a gentle note start: look ahead how fast the volume rises
+        ld      hl, (CARD_VRP)
+        ld      a, (hl)         ; the volw row address of this voice
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        call    CW_SCAN
+        jp      CW_RA_SET
+CW_RERISE:
+        ld      hl, (CARD_ADP)
+        ld      a, (hl)         ; keep the attack chosen at the note start
+        ld      (CARD_CURAD), a
+        jp      CW_RA_SET
+CW_RA_FAST:
+        ld      a, CARD_AD
+        ld      (CARD_CURAD), a
+CW_RA_SET:
+        ld      hl, (CARD_HLP)
+        ld      (hl), d         ; held = the current volume
+        inc     hl
+        ld      (CARD_HLP), hl
+        ld      hl, (CARD_ADP)
+        ld      a, (CARD_CURAD) ; remember the chosen attack for the note
+        ld      (hl), a
+        inc     hl
+        ld      (CARD_ADP), hl
+        ld      hl, (CARD_VRP)
+        inc     hl
+        inc     hl
+        ld      (CARD_VRP), hl
+        ld      a, (CARD_VBIT)
+        ld      e, a
+        ld      a, (CARD_REST)
+        or      e               ; this voice attacks at the end of the record
+        ld      (CARD_REST), a
+        call    CW_WAVE         ; A = waveform + ring, no gate: release
+        out     (c), a          ; ctrl
+CW_ADSR:
+        ld      a, (CARD_CURAD) ; the chosen attack (fast or slow fade)
+        out     (c), a          ; AD
+        ld      a, b
+        and     $1F
+        srl     a               ; volume 0..31 -> sustain 0..15
+        rrca
+        rrca
+        rrca
+        rrca                    ; the vSID reads sustain from the HIGH nibble
+        out     (c), a          ; SR (low nibble = release 0, fastest)
+        ret
+CW_SILENT:
+        ld      a, (CARD_VBIT)
+        cpl                     ; clear this voice's restart flag
+        ld      e, a
+        ld      a, (CARD_REST)
+        and     e
+        ld      (CARD_REST), a
+        xor     a
+        ld      hl, (CARD_HLP)
+        ld      (hl), a         ; held = 0
+        inc     hl
+        ld      (CARD_HLP), hl
+        ld      hl, (CARD_ADP)
+        inc     hl
+        ld      (CARD_ADP), hl
+        ld      hl, (CARD_VRP)
+        inc     hl
+        inc     hl
+        ld      (CARD_VRP), hl
+        xor     a
+        out     (c), a          ; ctrl
+        ld      a, CARD_AD
+        out     (c), a          ; AD
+        xor     a
+        out     (c), a          ; SR
+        ret
+
+; CW_SCAN - HL = the volw row address of this voice, D = the current volume,
+;   C = the data port (must survive): scan the next records until the volume
+;   rises by 4 - a normal attack reaches that within a few records and keeps
+;   the fast attack, a medium fade (up to ~0.5 s) gets a medium attack and a
+;   long fade-in (the throne room intro: ~6 s) the slow attack, so the vSID
+;   envelope follows the fade.  Only runs at note starts; re-rises of a
+;   sounding voice keep the chosen attack (CW_RERISE).
+;   Returns with CARD_CURAD = the chosen AD byte.
+CW_SCAN:
+        ld      a, d
+        add     a, 4            ; the rise threshold
+        ld      (CW_SCAN_TH+1), a
+        ld      e, 56
+CW_SCAN_LP:
+        inc     hl
+        ld      a, (hl)         ; the volw byte of the next record
+        and     $1F
+CW_SCAN_TH:     cp      $00     ; patched: volume + 4
+        jp      nc, CW_SCAN_RISE
+        dec     e
+        jp      nz, CW_SCAN_LP
+        ; no rise within 56 records: a soft level, the fast attack is fine
+        ld      a, CARD_AD
+        jp      CW_SCAN_SET
+CW_SCAN_RISE:
+        ld      a, 56
+        sub     e               ; A = the records until the rise
+        cp      7               ; within 6 records: a normal attack
+        jp      c, CW_SCAN_FST
+        cp      25              ; within 24 records: a medium fade
+        jp      c, CW_SCAN_MED
+        ld      a, CARD_ADS     ; a long fade-in: slow attack
+        jp      CW_SCAN_SET
+CW_SCAN_MED:
+        ld      a, CARD_ADM
+        jp      CW_SCAN_SET
+CW_SCAN_FST:
+        ld      a, CARD_AD
+CW_SCAN_SET:
+        ld      (CARD_CURAD), a
+        ret
+
+; A = waveform bits + ring bit of B (volw: b7 ring, b6-b5 waveform)
+CW_WAVE:
+        push    hl
+        ld      a, b
+        and     $60             ; waveform index -> table
+        rrca
+        rrca
+        rrca
+        rrca
+        rrca
+        ld      e, a
+        ld      d, 0
+        ld      hl, CW_WAVE_TAB
+        add     hl, de
+        ld      d, (hl)
+        pop     hl
+        ld      a, b
+        and     $80             ; ring modulation -> bit 2
+        rrca
+        rrca
+        rrca
+        rrca
+        rrca
+        or      d
+        ret
+
+CW_WAVE_TAB:    db      $10, $20, $40, $80        ; tri, saw, pulse, noise
+
+pulsew:         cp      $00
+        sbc     a, a
+pulsevl:        and     $00
+
+otherw:         ld      bc, $4000
+        ld      c, a
+        ld      a, (bc)
+
+fillsquare:
+        xor     a
+        ld      b, $10
+FSQ_LOOP:
+        inc     a
+        ld      (hl), a
+        inc     l
+        ld      (hl), a
+        inc     l
+        dec     a
+        add     a, e
+        djnz    FSQ_LOOP
+        ret
+
+; ---------------------------------------------------------------------------
+; FREQUENCY DIVISION (reference)
+; ---------------------------------------------------------------------------
+findFreqDiv_:
+FFD_SAMPLE:     ld      hl, SAMPLE_RATE
+        ld      de, (input_buf-12)
+findFreqDiv:
+        ld      a, $10
+FFD_NORM:
+        sla     e
+        rl      d
+        add     hl, hl
+        rla
+        jr      nc, FFD_NORM
+        ld      (FFD_SR16+1), hl
+        ld      (FFD_SR16+4), a
+        ld      (FFD_DIV2LOOP+1), de
+        sbc     a, a
+        ld      (FFD_ERR+2), a
+        ld      de, 1
+FFD_DIV2LOOP:
+        ld      bc, 50*16
+        push    de
+        call    multBCByEToHL
+        ld      e, l
+        ld      d, h
+FFD_SR16:
+        ld      hl, $0D40
+        ld      a, $03
+        call    divAHLByDEToBC_R
+        inc     b
+        djnz    FFD_NEXT
+        pop     de
+        push    de
+        inc     a
+        cp      e
+        sbc     a, a
+        and     49
+        cp      c
+        jr      nc, FFD_NEXT
+        ld      hl, (FFD_SR16+1)
+        ld      a, (FFD_SR16+4)
+        ld      e, c
+        ld      d, b
+        call    divAHLByDEToBC_R
+        ld      a, c
+        cp      $D0
+        ld      a, b
+        sbc     a, $07
+        jr      c, FFD_NEXT
+        ld      l, c
+        ld      h, b
+        xor     a
+        ex      de, hl
+        ex      (sp), hl
+        ex      de, hl
+        call    divAHLByDEToBC_R
+        ld      hl, (FFD_DIV2LOOP+1)
+        xor     a
+        sbc     hl, bc
+        jr      nc, FFD_ERR
+        sub     l
+        ld      l, a
+        sbc     a, h
+        sub     l
+        ld      h, a
+FFD_ERR:
+        ld      bc, $FFFF
+        ld      a, l
+        cp      c
+        ld      a, h
+        sbc     a, b
+        pop     bc
+        jr      nc, FFD_SKIP
+        ld      (FFD_ERR+1), hl
+        ld      l, c
+        ld      h, e
+        ld      (FFD_RESULT+1), hl
+FFD_SKIP:
+        db      $3E
+FFD_NEXT:
+        pop     de
+        inc     e
+        ld      a, e
+        cp      11
+        jr      c, FFD_DIV2LOOP
+FFD_RESULT:
+        ld      bc, $0000
+        ret
+
+divAHLByDEToBC_R:
+        ld      c, e
+        ld      b, d
+        srl     b
+        rr      c
+        add     hl, bc
+        adc     a, 0
+divAHLByDEToBC:
+        ld      c, l
+        ld      l, a
+        ld      a, h
+        ld      h, 0
+        ld      b, 16
+DIVB_LOOP:
+        sla     c
+        rla
+        adc     hl, hl
+        sbc     hl, de
+        jr      nc, DIVB_NEXT
+        add     hl, de
+        db      $FE
+DIVB_NEXT:
+        inc     c
+        djnz    DIVB_LOOP
+        ld      b, a
+        ret
+
+multBCByEToHL:
+        ld      hl, $8000
+        ld      a, e
+MULB_SHIFT:
+        add     hl, hl
+MULB_NEXT:
+        adc     a, a
+        ret     z
+        jr      nc, MULB_SHIFT
+        add     hl, hl
+        add     hl, bc
+        jr      MULB_NEXT
+
+; ---------------------------------------------------------------------------
+; SETVINT (reference)
+; ---------------------------------------------------------------------------
+setvint:
+        di
+        push    af
+        call    findFreqDiv_
+        ld      a, b
+        ld      (INTX_CNT1+1), a
+        ld      (INTX_CNT2+1), a
+        ld      hl, intendx
+        djnz    div2gt1
+        ld      hl, intend1
+div2gt1:
+        ld      a, c
+        ld      (maincyc), a
+        ld      (SID_CYC1CNT+1), a
+        ld      de, intcopy
+        ld      bc, $0F
+        ldir
+        pop     af
+        ret
+
+intendx:
+INTX_CNT1:      ld      a, 10
+        dec     a
+        jr      z, INTX_CNT2
+        ld      (SYN_INTCOPY+1), a
+        pop     af
+        ret
+INTX_CNT2:      ld      a, 10
+INTX_STORE:     ld      (SYN_INTCOPY+1), a
+
+intend1:
+        push    bc
+        push    hl
+        jp      IRQ_SIDCTL
+        db      $00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+
+; ---------------------------------------------------------------------------
+; volume tables (reference)
+; ---------------------------------------------------------------------------
+set_vol_tab:
+        ld      hl, voltabv
+        ld      a, (VIDMODE)
+        and     $03
+        ld      c, $0F
+        ld      (hl), a
+        inc     hl
+setvol1:
+        ld      b, 3
+        add     a, 4
+setvolv:
+        ld      (hl), a
+        inc     hl
+        djnz    setvolv
+        dec     c
+        jr      nz, setvol1
+        ret
+
+fillvoltable:
+        ld      (hl), $01
+        inc     l
+        ld      (hl), $01
+        inc     l
+        ld      b, $0F
+FVT_LOOP:
+        ld      (hl), c
+        inc     l
+        ld      (hl), c
+        inc     l
+        inc     c
+        inc     c
+        djnz    FVT_LOOP
+        ret
+
+; ===========================================================================
+; VARIABLES
+; ===========================================================================
+VIDMODE:        db      1
+TIME_SEC:       dw      0               ; remaining time in seconds
+TIME_TICK:      db      0               ; 50 records = 1 second
+TIME_SHOWN:     db      0               ; the second that is on screen
+TIME_ON:        db      0               ; 1 while the countdown runs
+TIME_UP:        db      0               ; 1 when the time is over
+POLL_BUSY:      db      0               ; SID_POLL must not run recursively
+SID_BLOCKEND:   db      0
+SID_SHIFT:      db      0
+SID_SRCPTR:     dw      0
+SID_DEST:       dw      0
+SID_LEN:        dw      0
+SID_NSID:       dw      0               ; record window of the pre-decoded block
+SID_NCPV:       dw      0
+SID_LAST:       db      0               ; last DAC value (for the fade out)
+MUSIC_ON:       db      0               ; 1 while a tune is playing
+SID_CARD:       db      0               ; 1 = TVC256k++ detected, music on vSID
+SID_IOBASE:     db      0               ; card base port ($10/$20/$30/$40)
+TF_BLACK:       db      0               ; 1: keep the palette black (time-out)
+savexos:        db      0,0,0
+CARD_BUF:       ds      12              ; one .m64 record (flo/fhi/volw/pwm x3)
+CARD_LVP:       dw      0               ; pointer to the per-voice volume state
+CARD_LASTV:     ds      3               ; last volume of each voice (0..31)
+CARD_HELD:      ds      3               ; volume the vSID envelope holds (0..31)
+CARD_HLP:       dw      0               ; per-record pointer into CARD_HELD
+CARD_ADV:       ds      3               ; attack byte (AD) chosen per voice
+CARD_ADP:       dw      0               ; per-record pointer into CARD_ADV
+CARD_VR:        dw      0, 0, 0         ; volw row addresses (for the fade scan)
+CARD_VRP:       dw      0               ; per-record pointer into CARD_VR
+CARD_CURAD:     db      0               ; the AD byte written by CW_ADSR
+CARD_REST:      db      0               ; voices restarting this record (bits)
+CARD_VBIT:      db      0               ; restart bit of the voice in CW_VOICE
+
+BITBUF:         db      0
+BITMSK:         db      0
+ZLENN:          db      0
+ZLEN:           dw      0
+ZOFF:           dw      0
+
+TXT_COL:        db      1
+CUR_SCENE:      db      1
+CUR_TUNE:       db      $FF
+NEWTUNE:        db      0
+; one state byte per scene: bit 0..7 of the scene's own state
+SCENE_STATE:    db      0, 0, 0, 0, 0, 0, 0, 0
+                db      0, 0, 0, 0, 0, 0, 0, 0
+OPTION:         db      0
+PICID:          db      0
+TUNEID:         db      0
+MSGIDX:         db      0
+REC:            dw      0
+IO_DEST:        dw      0
+IO_LEN:         dw      0
+ZXPTR:          dw      0
+LINE_DE:        dw      0
+MSGPTR:         dw      0,0,0,0
+
+TEXTBUF:        ds      288
+MSGBUF:         ds      400
+CLOCKBUF:       ds      8
+
+PICNAME:        db      7,'P','0','0','.','C','A','S'
+TUNENAME:       db      7,'M','0','0','.','C','A','S'
+NAME_TITLE:     db      9,'T','I','T','L','E','.','C','A','S'
+NAME_END:       db      7,'E','N','D','.','C','A','S'
+NAME_GOVER:     db      9,'G','O','V','E','R','.','C','A','S'
+NAME_INTRO:     db      7,'S','0','0','.','C','A','S'
+
+; scene number -> music id (a neighbouring scene always gets another tune)
+;   scene 13/14 = the library in the present / in the past: the two tunes are
+;   exchanged because the darker one fits the past (see the README table)
+SCENE_TUNE:     db      0,4,1,6,2,7,3,5,7,10,6,1,5,12,2,3
+
+; tune id -> file number (M<nn>.CAS)
+TUNE_NUM:       db      1,6,7,9,10,11,15,16,90,91,30,31,32
+
+; the tunes the endings use
+TUNE_TITLE      equ     8              ; M90
+TUNE_END        equ     9              ; M91
+TUNE_DEFEAT     equ     11             ; M31 (Horror)
+
+TUNE_LEN_TAB:
+        dw      ASSET_LEN_M01, ASSET_LEN_M06, ASSET_LEN_M07, ASSET_LEN_M09
+        dw      ASSET_LEN_M10, ASSET_LEN_M11, ASSET_LEN_M15, ASSET_LEN_M16
+        dw      ASSET_LEN_M90, ASSET_LEN_M91, ASSET_LEN_M30, ASSET_LEN_M31
+        dw      ASSET_LEN_M32
+
+PIC_LEN_TAB:
+        dw      ASSET_LEN_P01, ASSET_LEN_P02, ASSET_LEN_P03, ASSET_LEN_P04
+        dw      ASSET_LEN_P05, ASSET_LEN_P06, ASSET_LEN_P07, ASSET_LEN_P08
+        dw      ASSET_LEN_P09, ASSET_LEN_P10, ASSET_LEN_P11, ASSET_LEN_P12
+        dw      ASSET_LEN_P13, ASSET_LEN_P14, ASSET_LEN_P15, ASSET_LEN_P16
+        dw      ASSET_LEN_TITLE, ASSET_LEN_END, ASSET_LEN_GOVER
+        dw      ASSET_LEN_S00
+
+GLOBAL_MSG:
+        dw      msg_gameover, msg_badend, msg_diskerr, msg_timeout
+        dw      msg_amulet, msg_well, msg_key, msg_ritual
+
+msg_gameover:   db      'A KAST', 129, 'LY ELNYELT.', $0D, $0D
+                db      'NYOMJ MEG EGY GOMBOT!', 0
+; unused (the bad ending shows only the closing picture); the empty entry
+; keeps the GLOBAL_MSG indices, the item messages start at id 8
+msg_badend:     db      0
+msg_diskerr:    db      'LEMEZHIBA!', $0D, $0D
+                db      'ELLEN', 133, 'RIZD A DISKETTET,', $0D
+                db      'MAJD NYOMJ MEG EGY GOMBOT!', 0
+msg_timeout:    db      'LEJ', 128, 'RT AZ ID', 133, '!', $0D
+                db      'A KAST', 129, 'LY ', 131, 'R', 131, 'KRE ELNYEL.', $0D, $0D
+                db      'NYOMJ MEG EGY GOMBOT!', 0
+msg_amulet:     db      'AZ AMULETT M', 128, 'R N', 128, 'LAD VAN.', 0
+msg_well:       db      'A KAR M', 128, 'R LE VAN H', 134, 'ZVA.', 0
+msg_key:        db      'A K', 133, 'KULCS M', 128, 'R N', 128, 'LAD VAN.', 0
+msg_ritual:     db      'A K', 129, 'ZIRATOT M', 128, 'R ISMERED.', 0
+
+; ---------------------------------------------------------------------------
+; ACTION TABLE - 16 scenes x 4 options x 5 bytes
+;   db type, a1, a2, a3, a4
+; ---------------------------------------------------------------------------
+SCENE_ACT:
+; scene 1: KAPU (present) - take the amulet, the amulet moves between eras
+        db      ACT_TAKE, ST_AMULET, 0, GM_AMULET, 0
+        db      ACT_GOTO, 6, 0, 0, 0
+        db      ACT_GOTO, 3, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 2, 3, 0
+; scene 2: KAPU (past)
+        db      ACT_GOTO, 7, 0, 0, 0
+        db      ACT_GOTO, 4, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 1, 3, 0
+; scene 3: KERT (present) - the well is full until the bronze arm is pulled
+        db      ACT_GOTO, 1, 0, 0, 0
+        db      ACT_GOTO, 9, 0, 0, 0
+        db      ACT_IF_MSG_GOTO, ST_WELL, 0, 5, 1
+        db      ACT_IF_GOTO, ST_AMULET, 4, 2, 0
+; scene 4: KERT (past)
+        db      ACT_TAKE, ST_WELL, 0, GM_WELL, 0
+        db      ACT_GOTO, 2, 0, 0, 0
+        db      ACT_GOTO, 10, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 3, 3, 0
+; scene 5: KUT ALJA (present) - the stone key lies in the rubble
+        db      ACT_GOTO, 3, 0, 0, 0
+        db      ACT_MSG, 1, 0, 0, 0
+        db      ACT_TAKE, ST_KEY, 2, GM_KEY, 0
+        db      ACT_IF_GOTO, ST_AMULET, 8, 3, 0
+; scene 6: TRONTEREM (present)
+        db      ACT_MSG, 0, 0, 0, 0
+        db      ACT_GOTO, 1, 0, 0, 0
+        db      ACT_GOTO, 13, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 7, 3, 0
+; scene 7: TRONTEREM (past) - the stone key opens the obsidian door
+        db      ACT_IF_MSG_GOTO, ST_KEY, 0, 12, 1
+        db      ACT_GOTO, 14, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 6, 3, 0
+; scene 8: KUT ALJA (past)
+        db      ACT_GOTO, 4, 0, 0, 0
+        db      ACT_MSG, 1, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 5, 3, 0
+; scene 9: HID (present)
+        db      ACT_GOTO, 3, 0, 0, 0
+        db      ACT_MSG, 1, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 10, 3, 0
+; scene 10: HID (past)
+        db      ACT_GOTO, 4, 0, 0, 0
+        db      ACT_MSG, 1, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 9, 3, 0
+; scene 11: TORONY ALJA (present)
+        db      ACT_GOTO, 15, 0, 0, 0
+        db      ACT_GOTO, 6, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 12, 3, 0
+; scene 12: TORONY ALJA (past)
+        db      ACT_GOTO, 16, 0, 0, 0
+        db      ACT_GOTO, 7, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 11, 3, 0
+; scene 13: KONYVTAR (present)
+        db      ACT_GOTO, 6, 0, 0, 0
+        db      ACT_MSG, 1, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 14, 3, 0
+; scene 14: KONYVTAR (past) - the manuscript teaches the ritual
+        db      ACT_TAKE, ST_RITUAL, 0, GM_RITUAL, 0
+        db      ACT_GOTO, 7, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 13, 3, 0
+; scene 15: TORONY TETEJE (present) - the ritual
+        db      ACT_IF_MSG_WIN, ST_RITUAL, 0, 1, 0
+        db      ACT_MSG_BAD, 2, 0, 0, 0
+        db      ACT_MSG_DEATH, 3, 0, 0, 0
+        db      ACT_GOTO, 11, 0, 0, 0
+; scene 16: TORONY TETEJE (past)
+        db      ACT_GOTO, 12, 0, 0, 0
+        db      ACT_MSG, 1, 0, 0, 0
+        db      ACT_MSG, 2, 0, 0, 0
+        db      ACT_IF_GOTO, ST_AMULET, 15, 3, 0
+
+ACT_TAB:
+        dw      A_GOTO, A_MSG, A_MSG_GOTO, A_MSG_DEATH, A_MSG_WIN
+        dw      A_MSG_BAD, A_IF_GOTO, A_SET_MSG, A_IF_MSG_GOTO
+        dw      0, A_IF_GOTO_SM, A_IF_MSG_WIN, A_TAKE
+
+; ---------------------------------------------------------------------------
+; FONT (8x8, 2 bits/pixel, 61 glyphs x 16 bytes) + character map
+; ---------------------------------------------------------------------------
+FONT:
+        incbin  "font.bin"
+
+FONT_END:
+        incbin  "charmap.bin"
+
+; ---------------------------------------------------------------------------
+; intro logo (zx7, expanded to the whole video ram)
+; ---------------------------------------------------------------------------
+LOGO_ZX7:
+        incbin  "logo.zx7"
+
+; ---------------------------------------------------------------------------
+; info screen text (generated from the SID metadata by work/make_assets.py)
+;   the include carries INFO_TEXT .. INFO_TEXT_END, so the line count can never
+;   disagree with the data
+; ---------------------------------------------------------------------------
+        include "info.inc"
+INFO_LINES      equ     (INFO_TEXT_END-INFO_TEXT)/32
+
+; ---------------------------------------------------------------------------
+; briefing text of scene 0 (drawn over the title picture)
+; ---------------------------------------------------------------------------
+        include "intro.inc"
+INTRO_LINES     equ     (INTRO_TXT_END-INTRO_TXT)/32
+
+; ---------------------------------------------------------------------------
+; generated payload lengths (work/make_assets.py)
+; ---------------------------------------------------------------------------
+        include "asset_sizes.inc"
+
+        end

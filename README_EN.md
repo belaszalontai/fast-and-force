@@ -22,8 +22,9 @@ github_release/
 │   │                        # sid-player, trse-jarreplasma
 │   ├── 2025/                # lovebyte, toad2025, xbasic-basicinvaders,
 │   │                        # xbasic-dimensionloop
-│   └── 2026/                # arok-demo-2026, buek-demo, plasmoid-arcade,
-│                            # plasmoid3d, stmf-player, zoomscroll
+│   └── 2026/                # arok-demo-2026, buek-demo, idokastely,
+│                            # plasmoid-arcade, plasmoid3d, stmf-player,
+│                            # zoomscroll
 └── HT1080Z/                 # HT-1080Z projects
     ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
     │                        # pt3-player, sid-player-hw, sid-player-sw
@@ -127,6 +128,13 @@ github_release/
   - Build: `toolchain/build.cmd` (Python 3.13 + SJASMPlus 1.24.0) → `build/PLASMOID3D.DSK`
   - Build output: `build/PLASMOID3D.DSK` – 360K VT-DOS disk image with 6 files
   - Notes: the project folder has its own `README.md` (build, run, controls, music credits)
+
+- **`TVC/2026/idokastely/`** – IDŐKASTÉLY ("Time Castle"): text-and-graphics 4-colour adventure game (100% Z80 assembly, GRAPHICS 4, 256×240)
+  - Sources: `src/idokastely.dt80asm` + `src/info.inc`, `src/intro.inc`, `src/asset_sizes.inc`, `src/font.bin`, `src/charmap.bin`, `src/logo.zx7`
+  - Assets: `assets/` – 33 pre-generated payloads (16 scenes, title/end/game-over/start pictures, 13 SID tunes)
+  - Build: `toolchain/build.cmd` (Python 3.13 + SJASMPlus 1.24.0) → `build/IDOKASTELY.DSK`
+  - Build output: `build/IDOKASTELY.DSK` – 360K VT-DOS disk image with `IDOKAST.CAS` and the 33 CAS payloads
+  - Notes: the project folder has its own `README.md` (build, gameplay, controls, SID credits)
 
 - **`TVC/2026/plasmoid-arcade/`** – PLASMOID: earlier single-file version (predecessor of plasmoid3d)
   - Source: `plasmoid.dt80asm` (155 KB)
