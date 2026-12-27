@@ -1,10 +1,10 @@
-# Fast&Force – TVC and HT-1080Z games and demos (sources)
+# Fast&Force – TVC, HT-1080Z and PRIMO games and demos (sources)
 
 [🇭🇺 Magyar változat](README.md)
 
-This repository contains the **buildable source code** of my games and demos for the **Videoton TV Computer (TVC)** and the **HT-1080Z** school computer, organised by year.
+This repository contains the **buildable source code** of my games and demos for the **Videoton TV Computer (TVC)**, the **HT-1080Z** school computer and the Hungarian **PRIMO** (Microkey) computer, organised by year.
 
-Next to every project you will find its assets (ZX7-compressed graphics, music, tables) and, in most cases, the ready-to-run `.cas` file that can be loaded straight into an emulator.
+Next to every project you will find its assets (ZX7-compressed graphics, music, tables) and, in most cases, the ready-to-run `.cas` (`.ptp` for PRIMO) file that can be loaded straight into an emulator.
 
 - **GitHub:** <https://github.com/belaszalontai/fast-and-force>
 - **Clone:** `git clone https://github.com/belaszalontai/fast-and-force.git`
@@ -25,10 +25,15 @@ github_release/
 │   └── 2026/                # arok-demo-2026, buek-demo, idokastely,
 │                            # plasmoid-arcade, plasmoid3d, stmf-player,
 │                            # zoomscroll
-└── HT1080Z/                 # HT-1080Z projects
-    ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
-    │                        # pt3-player, sid-player-hw, sid-player-sw
-    └── 2026/                # commando
+├── HT1080Z/                 # HT-1080Z projects
+│   ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
+│   │                        # pt3-player, sid-player-hw, sid-player-sw
+│   └── 2026/                # commando, xmas-demo
+└── PRIMO/                   # Microkey Primo projects
+    ├── 1tracker-player/     # 1tracker (squat) music player
+    ├── primo-demo/          # PRIMO 40 anniversary demo
+    ├── primo-music/         # squat music player
+    └── sid-player/          # 2-channel SID player (primo40)
 ```
 
 ---
@@ -205,6 +210,62 @@ github_release/
   - Build: `COMMAN.CAS`
   - How to run: `readme.txt` (emulator, SYSTEM mode, 17129)
 
+- **`HT1080Z/2026/xmas-demo/`** – XMAS: Christmas demo with falling snow, PT3 music and the Fast&Force logo
+  - Source: `xmas.dt80asm` (38 KB)
+  - Music: `santa.pt3` (played by the built-in P3X PT3 player)
+  - Graphics: `pic1.htpic.zx7`, `faflogo.htpic.zx7`
+  - Build: `XMAS.CAS` (8558 bytes)
+  - How to run: `readme.txt` (emulator, SYSTEM mode, 17129)
+  - Effect: 64 snowflakes fall on the 6-dot block graphics (2×3 pixel "pixels", stepping
+    sub-row by sub-row for smooth motion); erased pixels are restored from the uncompressed
+    copy of the picture (`BGCOPY`, `$6C00`), new flakes are drawn as background XOR so they
+    stay visible on white areas too. It runs for the length of the tune (~3696 frames,
+    ~20.6 ms/frame), then the FAF logo appears while the snow keeps falling over it
+
+---
+
+# PRIMO – Microkey Primo
+
+The Primo was a Hungarian 8-bit micro (Microkey, 1984–1986) whose ROM is closely related
+to the TRS-80 Model I (HT-1080Z) BASIC. Z80 (U880) at 2.5 MHz, 256×192 1-bit graphics
+(32 bytes per row, 6144 bytes), 1-bit sound on bit D4 of port 0. Programs are built as
+`org $4400` + `genbinary`; the `.ptp` file opens directly in the Ultimo Primo emulator.
+
+- **`PRIMO/primo-demo/`** – PRIMO 40: anniversary demo for the 40th birthday of the Primo (2024)
+  - Source: `primo-demo.dt80asm` (52 KB, 100% Z80 assembly)
+  - Graphics (all ZX7-compressed): `primo-demo-logo.bin.zx7` (Fast&Force logo),
+    `primo-demo-40.bin.zx7` (PRIMO 40 emblem), `primo-demo-main.bin.zx7` (space scene),
+    `primo-demo-main2.bin.zx7` + `primo-demo-main3.bin.zx7` (the 188-line scrolling
+    background, ending in "TO BE CONTINUED..."), `primo-demo-end.bin.zx7` (end screen)
+  - Music: 3 tunes with the built-in squat engine (intro / middle / outro), data embedded
+    in the source
+  - Build: `primo-demo.bin` (19 564 bytes), `primo-demo.ptp`
+  - Effects: hardware double video buffer (two screens: `$C800` and `$E800`, switched with
+    bit D3 of port 0), line-by-line scroll (one line per frame, `lddr`/`ldir`), software
+    sprites (spaceship, enemy) with save/restore of the background, ZX7 decompression,
+    self-modifying code
+
+- **`PRIMO/sid-player/`** – PRIMO 40 SID player: real-time 2-channel rendering of the
+  C64 Cybernoid II tune on 1-bit sound
+  - Source: `primo40.dt80asm`
+  - Music: `Cybernoid_II.sid_2ch.txt` (data generated from the 2-channel SID conversion)
+  - Graphics: `primo40r.bin.zx7` (title picture, 6144 bytes uncompressed)
+  - Build: `primo40.bin` (15 037 bytes), `primo40.ptp`
+  - Technique: phase-accumulator sound generation with a balanced 465-cycle loop
+    (2.5 MHz / 465 = 5376 Hz); the MSBs of the two channel phase accumulators drive bit D4
+    of port 0; music rows advance at 50 Hz (BPM 103)
+
+- **`PRIMO/primo-music/`** – standalone music player with the squat engine (4 channels, 1-bit)
+  - Source: `primo-music.dt80asm`
+  - Build: `primo-music.bin` (3 076 bytes), `primo-music.ptp`
+
+- **`PRIMO/1tracker-player/`** – plays 1tracker (ZX 1-bit "squat" engine by Shiru, 2017)
+  music on the Primo, 4-channel 1-bit sound
+  - Source: `1tracker-player-primo.dt80asm` (including the tune)
+  - Build: `1tracker-player-primo.bin` (896 bytes), `1tracker-player-.ptp`
+  - Engine: squat – 4 tone channels with different duty cycles, sample drums (non-interrupting),
+    configurable noise percussion
+
 ---
 
 ## File types
@@ -213,7 +274,8 @@ github_release/
 |---|---|
 | `.dt80asm`, `.tvcasm` | Z80 assembly source (TVC Developer Tool) |
 | `.cas` | ready-to-load CAS file |
-| `.bin` | uncompressed binary asset (table, picture, music) |
+| `.bin` | uncompressed binary asset (table, picture, music) or a ready Primo program |
+| `.ptp` | Primo tape/emulator package (opens directly in the Ultimo emulator) |
 | `.zx7` | ZX7-compressed binary asset |
 | `.htpic`, `.htpic.zx7` | HT-1080Z screen picture (1024-byte character map) |
 | `.pt3`, `.pt3.zx7` | ProTracker 3 music |
@@ -232,9 +294,11 @@ github_release/
 
 - **TVC projects (`.dt80asm`, `.tvcasm`)**: TVC Developer Tool. Programs are built at `org 6639` (`$1A03`) with a BASIC header; the build output is a `.cas` file.
 - **HT-1080Z projects**: the same tool, but `org 17129` + `genbinary` (no BASIC header); the `.cas` must be loaded in the emulator's SYSTEM mode.
+- **PRIMO projects**: the same tool, `org $4400` + `genbinary`; the finished `.ptp` opens directly in the Ultimo Primo emulator (`Ultimo.exe primo-demo.ptp`), the `.bin` loads at `$4400`.
 - **X-BASIC games (`.xbas`)**: X-BASIC editor/compiler.
 - **TRSE project (`main.ras`)**: TRSE (Turbo Rascal Syntax Error).
 - **HT-1080Z emulator**: http://gaia.atilia.eu/download/ht1080z1.7.0.zip – `ALT+T` to attach a CAS, `MEMORY SIZE? 49152`, `>SYSTEM`, `*? <NAME>`, `*? /17129`.
+- **PRIMO emulator**: Ultimo – http://primo.homeserver.hu (`Ultimo.exe <file>.ptp`).
 
 ---
 

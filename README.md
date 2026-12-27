@@ -1,10 +1,10 @@
-# Fast&Force – TVC és HT-1080Z játékok és demók (forráskódok)
+# Fast&Force – TVC, HT-1080Z és PRIMO játékok és demók (forráskódok)
 
 [🇬🇧 English version](README_EN.md)
 
-Ez a gyűjtemény a **Videoton TV Computer (TVC)** és a **HT-1080Z** iskolaszámítógépre írt játékaim és demóim **buildelhető forráskódjait** tartalmazza, évek szerint rendezve.
+Ez a gyűjtemény a **Videoton TV Computer (TVC)**, a **HT-1080Z** iskolaszámítógépre és a magyar **PRIMO** (Microkey) gépre írt játékaim és demóim **buildelhető forráskódjait** tartalmazza, évek szerint rendezve.
 
-Minden projekt mellett megtalálhatók a hozzá tartozó asset-ek (ZX7-tel tömörített grafika, zene, táblázatok), és a legtöbb esetben a kész, emulátorban azonnal betölthető `.cas` fájl is.
+Minden projekt mellett megtalálhatók a hozzá tartozó asset-ek (ZX7-tel tömörített grafika, zene, táblázatok), és a legtöbb esetben a kész, emulátorban azonnal betölthető `.cas` (PRIMO-nál `.ptp`) fájl is.
 
 - **GitHub:** <https://github.com/belaszalontai/fast-and-force>
 - **Klónozás:** `git clone https://github.com/belaszalontai/fast-and-force.git`
@@ -25,10 +25,15 @@ github_release/
 │   └── 2026/                # arok-demo-2026, buek-demo, idokastely,
 │                            # plasmoid-arcade, plasmoid3d, stmf-player,
 │                            # zoomscroll
-└── HT1080Z/                 # HT-1080Z projektek
-    ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
-    │                        # pt3-player, sid-player-hw, sid-player-sw
-    └── 2026/                # commando
+├── HT1080Z/                 # HT-1080Z projektek
+│   ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
+│   │                        # pt3-player, sid-player-hw, sid-player-sw
+│   └── 2026/                # commando, xmas-demo
+└── PRIMO/                   # Microkey Primo projektek
+    ├── 1tracker-player/     # 1tracker (squat) zenelejátszó
+    ├── primo-demo/          # PRIMO 40 jubileumi demó
+    ├── primo-music/         # squat zenelejátszó
+    └── sid-player/          # 2 csatornás SID-lejátszó (primo40)
 ```
 
 ---
@@ -37,7 +42,7 @@ github_release/
 
 ## 2023
 
-- **`TVC/2023/3ch_player/`** – 3 csatornás, megszakítás-vezérelt zenélejátszó (v1.1, 2023.12.26)
+- **`TVC/2023/3ch_player/`** – 3 csatornás, megszakítás-vezérelt zenelejátszó (v1.1, 2023.12.26)
   - Forrás: `3ch_player.tvcasm`
   - Kész: `3ch_player.cas`
   - Jellemzők: IRQ ~13950 Hz, 183 ciklus (worst case 340), ~82% CPU
@@ -55,7 +60,7 @@ github_release/
   - Kész: `1tracker-player-tvc.cas`
   - Leírás: `olvassel.txt` (a zene beillesztésének menete)
 
-- **`TVC/2024/3ch-for-basic/`** – BASIC-ból hívható 3 csatornás zenélejátszó rutin
+- **`TVC/2024/3ch-for-basic/`** – BASIC-ból hívható 3 csatornás zenelejátszó rutin
   - Forrás: `3chForBasic.dt80asm`
   - Zenedata: `music.txt`
   - Kész: `3chForBasic.cas`
@@ -143,7 +148,7 @@ github_release/
   - Digi effektek (8 kHz): `8kHz_*.bin.zx7`
   - Táblázat: `smooth_data.bin`
 
-- **`TVC/2026/stmf-player/`** – SAA1099 (Vass Sanyi Multichip Soundcard, 1-es slot) STMF zenélejátszó
+- **`TVC/2026/stmf-player/`** – SAA1099 (Vass Sanyi Multichip Soundcard, 1-es slot) STMF zenelejátszó
   - Forrás: `TVC_SAA_STMF_PLAYER.dt80asm` – majdnem teljes STMF lejátszó
   - Forrás: `SAMCoupe_SAA_STMF_MINIMAL.dt80asm` – minimális feature-készlet, kisebb CPU-terhelés
   - Kész: `TVC_SAA_STMF_PLAYER.cas`
@@ -181,7 +186,7 @@ github_release/
   - Grafika: `faflogo.htpic.zx7`
   - Kész: `PLASMA.CAS`
 
-- **`HT1080Z/2024/pt3-player/`** – PT2/PT3 zenélejátszó
+- **`HT1080Z/2024/pt3-player/`** – PT2/PT3 zenelejátszó
   - Forrás: `pt3-player.dt80asm` (P3X player, HT-1080Z port)
   - Zene: `Future.pt3`
   - Kész: `PT3-PL.CAS`
@@ -205,6 +210,63 @@ github_release/
   - Kész: `COMMAN.CAS`
   - Futtatás: `readme.txt` (emulátor, SYSTEM mód, 17129)
 
+- **`HT1080Z/2026/xmas-demo/`** – XMAS: karácsonyi demó havazással, PT3 zenével és a Fast&Force logóval
+  - Forrás: `xmas.dt80asm` (38 KB)
+  - Zene: `santa.pt3` (a beépített P3X PT3-lejátszóval)
+  - Grafika: `pic1.htpic.zx7`, `faflogo.htpic.zx7`
+  - Kész: `XMAS.CAS` (8558 bájt)
+  - Futtatás: `readme.txt` (emulátor, SYSTEM mód, 17129)
+  - Effekt: 64 hópehely hull a 6 pontos blokk-grafikán (2×3 képpont, alsoronként lépve,
+    sima mozgás), a törölt képpontok a kép nem tömörített másolatából (`BGCOPY`, `$6C00`)
+    állnak vissza, az új hópehely a háttér XOR-jaként rajzolódik ki (a fehér részeken is
+    látszik). A zene hosszáig (~3696 frame, ~20,6 ms/frame) fut, utána a FAF logó jön,
+    de a hó tovább hull a logón
+
+---
+
+# PRIMO – Microkey Primo
+
+A Primo magyar 8 bites mikroszámítógép (Microkey, 1984–1986), amelynek ROM-ja a
+TRS-80 Model I (HT-1080Z) BASIC-jére hasonlít. Z80 (U880) 2,5 MHz, 256×192 képpontos
+fekete-fehér grafika (32 bájt soronként, 6144 bájt), 1 bites hang a 0-ás port D4 bitjén.
+A programok `org $4400` + `genbinary` felépítésűek, a `.ptp` fájl az Ultimo
+Primo emulátorban közvetlenül megnyitható.
+
+- **`PRIMO/primo-demo/`** – PRIMO 40: jubileumi demó a Primo 40. évfordulójára (2024)
+  - Forrás: `primo-demo.dt80asm` (52 KB, 100% Z80 assembly)
+  - Grafika (mind ZX7-tömörített): `primo-demo-logo.bin.zx7` (Fast&Force logó),
+    `primo-demo-40.bin.zx7` (PRIMO 40 embléma), `primo-demo-main.bin.zx7` (űr-jelenet),
+    `primo-demo-main2.bin.zx7` + `primo-demo-main3.bin.zx7` (a 188 soros, feltoluló
+    háttérkép, „TO BE CONTINUED...”), `primo-demo-end.bin.zx7` (záróképernyő)
+  - Zene: 3 zeneszám a beépített squat motorral (nyitó / középső / záró), a hangadatok
+    a forrásba ágyazva
+  - Kész: `primo-demo.bin` (19 564 bájt), `primo-demo.ptp`
+  - Effektek: hardveres dupla videó-puffer (két képernyő: `$C800` és `$E800`, a 0-ás port
+    D3 bitjével váltva), soronkénti scroll (soronként 1 sor, `lddr`/`ldir`), szoftver
+    sprite-ok (űrhajó, ellenség) háttér-mentéssel és visszaállítással, ZX7 tömörítés,
+    futás közben módosított kód
+
+- **`PRIMO/sid-player/`** – PRIMO 40 SID-lejátszó: a C64-es Cybernoid II zene 2 csatornás,
+  valós idejű megszólaltatása 1 bites hangon
+  - Forrás: `primo40.dt80asm`
+  - Zene: `Cybernoid_II.sid_2ch.txt` (2 csatornás SID-ből generált adat)
+  - Grafika: `primo40r.bin.zx7` (címképernyő, 6144 bájtra kicsomagolva)
+  - Kész: `primo40.bin` (15 037 bájt), `primo40.ptp`
+  - Technika: fázis-akkumulátoros hanggenerálás kiegyensúlyozott, 465 ciklusos ciklussal
+    (2,5 MHz / 465 = 5376 Hz), a két csatorna fázis-akkumulátorának MSB-je adja a 0-ás
+    port D4 bitjét; a zenei sorok váltása 50 Hz-en (BPM 103)
+
+- **`PRIMO/primo-music/`** – önálló zenelejátszó a squat motorral (4 csatorna, 1 bit)
+  - Forrás: `primo-music.dt80asm`
+  - Kész: `primo-music.bin` (3 076 bájt), `primo-music.ptp`
+
+- **`PRIMO/1tracker-player/`** – 1tracker (ZX 1-bit „squat” engine, Shiru, 2017) zenék
+  lejátszása a Primo-n, 4 csatornás 1 bites hangon
+  - Forrás: `1tracker-player-primo.dt80asm` (a zenével együtt)
+  - Kész: `1tracker-player-primo.bin` (896 bájt), `1tracker-player-.ptp`
+  - Motor: squat – 4 csatorna hang eltérő kitöltéssel, sample dob (megszakítás nélkül),
+    állítható zaj ütő
+
 ---
 
 ## Fájltípusok
@@ -213,7 +275,8 @@ github_release/
 |---|---|
 | `.dt80asm`, `.tvcasm` | Z80 assembly forrás (TVC Developer Tool) |
 | `.cas` | kész, betölthető CAS fájl |
-| `.bin` | tömörítetlen bináris asset (tábla, kép, zene) |
+| `.bin` | tömörítetlen bináris asset (tábla, kép, zene) vagy kész Primo program |
+| `.ptp` | Primo kazetta/emulátor csomag (az Ultimo emulátorban közvetlenül megnyitható) |
 | `.zx7` | ZX7-tel tömörített bináris asset |
 | `.htpic`, `.htpic.zx7` | HT-1080Z képernyőkép (1024 byteos karaktertérkép) |
 | `.pt3`, `.pt3.zx7` | ProTracker 3 zene |
@@ -232,9 +295,11 @@ github_release/
 
 - **TVC projektek (`.dt80asm`, `.tvcasm`)**: TVC Developer Tool. A programok `org 6639` (`$1A03`) + BASIC header felépítésűek, a build eredménye `.cas`.
 - **HT-1080Z projektek**: ugyanez az eszköz, de `org 17129` + `genbinary` (nincs BASIC header), a `.cas`-t az emulátor SYSTEM módjában kell betölteni.
+- **PRIMO projektek**: ugyanez az eszköz, `org $4400` + `genbinary`; a kész `.ptp` az Ultimo Primo emulátorban közvetlenül megnyitható (`Ultimo.exe primo-demo.ptp`), a `.bin` a `$4400` címre tölthető.
 - **X-BASIC játékok (`.xbas`)**: X-BASIC editor/fordító.
 - **TRSE projekt (`main.ras`)**: TRSE (Turbo Rascal Syntax Error).
 - **HT-1080Z emulátor**: http://gaia.atilia.eu/download/ht1080z1.7.0.zip – `ALT+T` CAS betöltés, `MEMORY SIZE? 49152`, `>SYSTEM`, `*? <NÉV>`, `*? /17129`.
+- **PRIMO emulátor**: Ultimo – http://primo.homeserver.hu (`Ultimo.exe <fájl>.ptp`).
 
 ---
 

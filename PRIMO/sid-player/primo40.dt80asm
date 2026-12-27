@@ -1,0 +1,521 @@
+				org	$4400
+				; primo .pss (emulátor pillanatfelvétel formátum
+				genbinary
+				jp	START_MUSIC
+				nop
+				; Freq divider table for musical sounds at 5330.490405117271 Hz sound generator frequency (address must be divisible by 256)
+				; starting from the 2nd word of address
+				
+				dw	399			; 32.7 Hz	C1
+				dw	422			; 34.65 Hz	CISZ1
+				dw	447			; 36.71 Hz	D1
+				dw	474			; 38.89 Hz	DISZ1
+				dw	502			; 41.2 Hz	E1
+				dw	532			; 43.65 Hz	F1
+				dw	564			; 46.25 Hz	FISZ1
+				dw	597			; 49 Hz	G1
+				dw	633			; 51.91 Hz	GISZ1
+				dw	670			; 55 Hz	A1
+				dw	710			; 58.27 Hz	AISZ1
+				dw	753			; 61.74 Hz	B1
+				dw	797			; 65.41 Hz	C2
+				dw	845			; 69.3 Hz	CISZ2
+				dw	895			; 73.42 Hz	D2
+				dw	948			; 77.78 Hz	DISZ2
+				dw	1005			; 82.41 Hz	E2
+				dw	1064			; 87.31 Hz	F2
+				dw	1128			; 92.5 Hz	FISZ2
+				dw	1195			; 98 Hz	G2
+				dw	1266			; 103.83 Hz	GISZ2
+				dw	1341			; 110 Hz	A2
+				dw	1421			; 116.54 Hz	AISZ2
+				dw	1505			; 123.47 Hz	B2
+				dw	1595			; 130.81 Hz	C3
+				dw	1689			; 138.59 Hz	CISZ3
+				dw	1790			; 146.83 Hz	D3
+				dw	1896			; 155.56 Hz	DISZ3
+				dw	2009			; 164.81 Hz	E3
+				dw	2128			; 174.61 Hz	F3
+				dw	2255			; 185 Hz	FISZ3
+				dw	2389			; 196 Hz	G3
+				dw	2531			; 207.65 Hz	GISZ3
+				dw	2682			; 220 Hz	A3
+				dw	2841			; 233.08 Hz	AISZ3
+				dw	3010			; 246.94 Hz	B3
+				dw	3189			; 261.63 Hz	C4
+				dw	3379			; 277.18 Hz	CISZ4
+				dw	3580			; 293.66 Hz	D4
+				dw	3793			; 311.13 Hz	DISZ4
+				dw	4018			; 329.63 Hz	E4
+				dw	4257			; 349.23 Hz	F4
+				dw	4510			; 369.99 Hz	FISZ4
+				dw	4778			; 392 Hz	G4
+				dw	5062			; 415.3 Hz	GISZ4
+				dw	5363			; 440 Hz	A4
+				dw	5682			; 466.16 Hz	AISZ4
+				dw	6020			; 493.88 Hz	B4
+				dw	6378			; 523.25 Hz	C5
+				dw	6758			; 554.37 Hz	CISZ5
+				dw	7159			; 587.33 Hz	D5
+				dw	7585			; 622.25 Hz	DISZ5
+				dw	8036			; 659.25 Hz	E5
+				dw	8514			; 698.46 Hz	F5
+				dw	9020			; 739.99 Hz	FISZ5
+				dw	9557			; 783.99 Hz	G5
+				dw	10125			; 830.61 Hz	GISZ5
+				dw	10727			; 880 Hz	A5
+				dw	11365			; 932.33 Hz	AISZ5
+				dw	12041			; 987.77 Hz	B5
+				dw	12757			; 1046.5 Hz	C6
+				dw	13515			; 1108.73 Hz	CISZ6
+				dw	14319			; 1174.66 Hz	D6
+				dw	15170			; 1244.51 Hz	DISZ6
+				dw	16072			; 1318.51 Hz	E6
+				dw	17028			; 1396.91 Hz	F6
+				dw	18041			; 1479.98 Hz	FISZ6
+				dw	19113			; 1567.98 Hz	G6
+				dw	20250			; 1661.22 Hz	GISZ6
+				dw	21454			; 1760 Hz	A6
+				dw	22730			; 1864.66 Hz	AISZ6
+				dw	24081			; 1975.53 Hz	B6
+				dw	25513			; 2093 Hz	C7
+				dw	27030			; 2217.46 Hz	CISZ7
+				dw	28637			; 2349.32 Hz	D7
+				dw	30340			; 2489.02 Hz	DISZ7
+				dw	32144			; 2637.02 Hz	E7
+				
+				dw	0			; 0 Hz			MUTE
+				
+	; definition of music data record elements				
+				
+	C1			equ	2			; first freq is the 2nd word of address
+	CISZ1			equ	3
+	D1			equ	4
+	DISZ1			equ	5
+	E1			equ	6
+	F1			equ	7
+	FISZ1			equ	8
+	G1			equ	9
+	GISZ1			equ	10
+	A1			equ	11
+	AISZ1			equ	12
+	B1			equ	13
+				
+	C2			equ	14
+	CISZ2			equ	15
+	D2			equ	16
+	DISZ2			equ	17
+	E2			equ	18
+	F2			equ	19
+	FISZ2			equ	20
+	G2			equ	21
+	GISZ2			equ	22
+	A2			equ	23
+	AISZ2			equ	24
+	B2			equ	25
+				
+	C3			equ	26
+	CISZ3			equ	27
+	D3			equ	28
+	DISZ3			equ	29
+	E3			equ	30
+	F3			equ	31
+	FISZ3			equ	32
+	G3			equ	33
+	GISZ3			equ	34
+	A3			equ	35
+	AISZ3			equ	36
+	B3			equ	37
+				
+	C4			equ	38
+	CISZ4			equ	39
+	D4			equ	40
+	DISZ4			equ	41
+	E4			equ	42
+	F4			equ	43
+	FISZ4			equ	44
+	G4			equ	45
+	GISZ4			equ	46
+	A4			equ	47
+	AISZ4			equ	48
+	B4			equ	49
+				
+	C5			equ	50
+	CISZ5			equ	51
+	D5			equ	52
+	DISZ5			equ	53
+	E5			equ	54
+	F5			equ	55
+	FISZ5			equ	56
+	G5			equ	57
+	GISZ5			equ	58
+	A5			equ	59
+	AISZ5			equ	60
+	B5			equ	61
+				
+	C6			equ	62
+	CISZ6			equ	63
+	D6			equ	64
+	DISZ6			equ	65
+	E6			equ	66
+	F6			equ	67
+	FISZ6			equ	68
+	G6			equ	69
+	GISZ6			equ	70
+	A6			equ	71
+	AISZ6			equ	72
+	B6			equ	73
+				
+	C7			equ	74
+	CISZ7			equ	75
+	D7			equ	76
+	DISZ7			equ	77
+	E7			equ	78
+				
+	MUTE			equ	79			; 0 Hz	channel is muted			
+	SKIP			equ	$fe			; skip actual channel
+	LOOP			equ	$ff			; loop entire music			
+				
+	BPM			equ	103			; 5376 Hz / 50 Hz = 103 (for 50Hz SID conversions)	
+			
+; START_MUSIC
+	START_MUSIC		ld	hl,PICTURE_DATA
+				ld	de,$E800		; Video RAM address of 64K Primo		
+				call	ZX7_DECOMPRESS
+
+				ld	HL,MUSIC_DATA-1		; -1 is needed because parsing is started with inc hl
+				ld	(MUSICPOS+1),HL
+				ld	(MUSIC_RESTART+1),HL
+				ld	ix,0			; reset phase accumulator registers
+				ld	hl,0
+				ld	(PAC1+1),hl		; reset phase accumulator counters
+				ld	(PAC2+1),hl
+				jp	BALANCER
+				
+;******************************************************************
+; BALANCED FIX CYCLE TIME SOUND GENERATOR + MUSIC PLAYER LOOP
+; Balanced execution time 175 + 290 = 465
+; Sound generator frequency 2500000/465 cycle = 5376 Hz
+;
+; IX = channel 1 phase accumulator 
+; IY = channel 2 phase accumulator 
+; HL = channel 3 phase accumulator 
+;******************************************************************           
+	BALANCER		ld	b,19			; 7	BALANCED 290 cycle
+	BALANCER_LOOP		dec	b			; 19*(4+10) = 266
+				jp	nz,BALANCER_LOOP
+				ld	A,(PAC1)		; 13	do nothing
+				nop				; 4	do nothing
+				
+	SOUND_GENERATOR		
+				
+; alter phase accumulator counter for channel 1
+	PAC1			ld	BC,$0000		; 10
+				add	IX,BC			; 15	IX = IX + phase accumulator freq const
+				
+; alter phase accumulator counter for channel 3
+	PAC2			ld	BC,$0000		; 10
+				add	HL,BC			; 11 	HL = HL + phase accumulator freq const
+				
+; set mixed value for channel 1 based on pac1 msb				
+				ld	C,80h			; 7	
+				ld	A,IXH			; 8
+				cp	C			; 4	check highest bit of PAC1
+				sbc	A,A			; 4
+				and	$10			; 7	Primo 4th bit is sound out port (Beep)
+				ld	B,A			; 4   	STORE CH1
+				
+; set mixed value for channel 2 based on pac2 msb				
+				ld	A,H			; 4
+				cp	C			; 4	check highest bit of PAC2
+				sbc	A,A			; 4
+				and	$10			; 7
+				
+				or	B			; 4 	MIX CH1 + CH2
+				or	109			; 7     PRIMO disable NMI
+				out	(0),a			; 11	write 1 to Primo sound port
+				
+	BPM_COUNTER		ld	bc,BPM			; 10
+				dec	bc			; 6
+				ld	a,b			; 4
+				or	c			; 4
+				ld	(BPM_COUNTER+1),bc	; 20
+				jp	NZ,BALANCER		; 10
+;----------------------------------------------------------------------------------------------------------------------------------------------
+; from here all cycle is need to be balanced by BALANCER
+				
+				ld	bc,BPM			; 10 	reset BPM counter 
+				ld	(BPM_COUNTER+1),bc	; 20
+				
+				push	HL			; 11	SAVE HL which is phase accumulator for CH3
+; parse record							
+	MUSICPOS		ld	HL,MUSIC_DATA-1		; 10
+				ld	d,$44			; 7	high address of sound frequency constant lookup table
+	MP_CH1			inc	hl			; 6
+				ld	a,(hl)			; 7	load first byte of music record
+; check control codes for channel 1
+				cp	LOOP			; 7	first byte can be LOOP control
+				jp	nz,MP_SKIP_BALANCE	; 10
+	MUSIC_RESTART		ld	HL,MUSIC_DATA-1		; 10	reset music data pointer
+				ld	(MUSICPOS+1),HL		; 16
+				inc	hl			; 6
+				ld	a,(hl)			; 7	load first byte of music record after music restart
+				jp	MP_SKIP			; 10
+				
+; balance the previous JP NZ instruction				
+	MP_SKIP_BALANCE		jp	MP_SKIP_BAL_1		; 10	BALANCED 10+16+6+7+10 = 49
+	MP_SKIP_BAL_1		jp	MP_SKIP_BAL_2		; 10
+	MP_SKIP_BAL_2		jp	MP_SKIP_BAL_3		; 10
+	MP_SKIP_BAL_3		ld	B,(IY+0)		; 19	no meaning just for 19 cycle
+				
+; continue processing music record				
+	MP_SKIP			cp	SKIP			; 7
+				jp	z,MP_CH2_BALANCE	; 10	SKIP -> skip channel 1
+; handle normal musical note on CH1
+				ld	e,a			; 4
+				sla	e			; 8	low address of sound frequency constant lookup table = control code * 2
+				ld	a,(de)			; 7	load frequ constant for CH1
+				inc	de			; 6
+				ld	c,a			; 4
+				ld	a,(de)			; 7
+				ld	b,a			; 4
+				ld	(PAC1+1),BC		; 20	put into CH1 freq constant in irq handler    	
+				jp	MP_CH2			; 10
+				
+; balance the previous JP Z instruction						
+	MP_CH2_BALANCE		jp	MP_CH2_BAL_1		; 10	BALANCED 4+8+7+6+4+7+4+20+10 = 70
+	MP_CH2_BAL_1		jp	MP_CH2_BAL_2		; 10
+	MP_CH2_BAL_2		jp	MP_CH2_BAL_3		; 10
+	MP_CH2_BAL_3		jp	MP_CH2_BAL_4		; 10
+	MP_CH2_BAL_4		jp	MP_CH2_BAL_5		; 10
+	MP_CH2_BAL_5		jp	MP_CH2_BAL_6		; 10
+	MP_CH2_BAL_6		jp	MP_CH2			; 10
+				
+	MP_CH2			inc	hl			; 6
+				ld	a,(hl)			; 7
+; check control codes for channel 2
+				cp	SKIP			; 7
+				jp	z,MP_END_BALANCE	; 10	SKIP -> skip channel 2
+; handle normal musical note on CH2
+				ld	e,a			; 4
+				sla	e			; 8	low address of sound frequency constant lookup table
+				ld	a,(de)			; 7	load frequ constant for CH2
+				inc	de			; 6
+				ld	c,a			; 4
+				ld	a,(de)			; 7
+				ld	b,a			; 4
+				ld	(PAC2+1),BC		; 20	put into CH2 freq constant in irq handler     
+				jp	MP_END			; 10
+				
+; balance the previous JP Z instruction						
+	MP_END_BALANCE		jp	MP_END_BAL_1		; 10	BALANCED 4+8+7+6+4+7+4+20+10 = 70
+	MP_END_BAL_1		jp	MP_END_BAL_2		; 10
+	MP_END_BAL_2		jp	MP_END_BAL_3		; 10
+	MP_END_BAL_3		jp	MP_END_BAL_4		; 10
+	MP_END_BAL_4		jp	MP_END_BAL_5		; 10
+	MP_END_BAL_5		jp	MP_END_BAL_6		; 10
+	MP_END_BAL_6		jp	MP_END			; 10	
+				
+	MP_END			ld	(MUSICPOS+1),HL		; 16
+				pop	HL			; 10
+				jp	SOUND_GENERATOR		; 10
+				
+;--------------------------------------------------------------------------------------------------------------------------------------                                   
+; ZX7_DECOMPRESS - HL: Compressed data, DE: Target address
+				
+	ZX7_DECOMPRESS						;di				; disable interrupts               
+	DZX7STANDARD		ld	A,$80
+	COPYBYTELOOPEV		ldi				; copy literal byte
+	MAINLOOPEV		add	A,A			; check next bit
+				jp	Z,LOADBITS1		; no more bits left?
+				jp	C,LENSIZESTARTOD	; next bit indicates either literal or sequence
+				
+	COPYBYTELOOPOD		ldi				; copy literal byte
+	MAINLOOPOD		add	A,A			; check next bit
+				jp	NC,COPYBYTELOOPEV	; next bit indicates either literal or sequence
+				
+	               ; determine number of bits used for length (Elias gamma coding)
+	LENSIZESTARTEV		push	DE
+				ld	BC,1
+				ld	D,B
+	LENSIZELOOPEV		inc	D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS2EV		; no more bits left?
+				jp	NC,LENSIZELOOPEV
+				jp	LENVALUESTARTEV
+				
+	               ; determine number of bits used for length (Elias gamma coding)
+	LENSIZESTARTOD		push	DE
+				ld	BC,1
+				ld	D,B
+	LENSIZELOOPOD		inc	D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS2OD		; no more bits left?
+				jp	NC,LENSIZELOOPOD
+				jp	LENVALUESTARTOD
+				
+	               ; determine length
+	LENVALUELOOPEV		add	A,A			; check next bit
+				jp	Z,LOADBITS3EV		; no more bits left?
+				rl	C
+				rl	B
+				jp	C,EXITEV		; check end marker
+	LENVALUESTARTEV		dec	D
+				jp	NZ,LENVALUELOOPEV
+				inc	BC			; adjust length
+				
+				   ; determine offset                           
+	OFFSETSTARTOD		ld	E,(HL)			; load offset flag (1 bit) + offset value (7 bits)
+				inc	HL
+				sll	E			; opcode for undocumented instruction "SLL E" aka "SLS E"
+				jp	NC,OFFSETENDOD		; if offset flag is set,load 4 extra bits
+				add	A,A			; check next bit
+				rl	D			; insert first bit into D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS4		; no more bits left?
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS5		; no more bits left?
+				ccf
+				jp	C,OFFSETENDOD
+	OFFSETINCOD		inc	D			; equivalent to adding 128 to DE
+	OFFSETENDOD		rr	E			; insert inverted fourth bit into E
+				
+	               ; copy previous sequence
+				ex	(SP),HL			; store source,restore destination
+				push	HL			; store destination
+				sbc	HL,DE			; HL = destination - offset - 1
+				pop	DE			; DE = destination
+				ldir
+				pop	HL			; restore source address (compressed data)
+				jp	MAINLOOPOD
+				
+	LOADBITS1		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				jp	C,LENSIZESTARTOD	; next bit indicates either literal or sequence
+				jp	COPYBYTELOOPOD
+				
+	LOADBITS2EV		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				jp	NC,LENSIZELOOPEV
+				jp	LENVALUESTARTEV
+				
+	LOADBITS2OD		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				jp	NC,LENSIZELOOPOD
+				jp	LENVALUESTARTOD
+				
+	LOADBITS3EV		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	C
+				rl	B
+				jp	NC,LENVALUESTARTEV	; check end marker
+	EXITEV			pop	DE
+				ret
+				
+	LOADBITS4		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDOD
+				jp	OFFSETINCOD
+				
+	LOADBITS5		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				ccf
+				jp	C,OFFSETENDOD
+				jp	OFFSETINCOD
+				
+	               ; determine length
+	LENVALUELOOPOD		add	A,A			; check next bit
+				jp	Z,LOADBITS3OD		; no more bits left?
+				rl	C
+				rl	B
+				jp	C,EXITOD		; check end marker
+	LENVALUESTARTOD		dec	D
+				jp	NZ,LENVALUELOOPOD
+				inc	BC			; adjust length                              
+				
+	               ; determine offset
+	OFFSETSTARTEV		ld	E,(HL)			; load offset flag (1 bit) + offset value (7 bits)
+				inc	HL
+				sll	E			; opcode for undocumented instruction "SLL E" aka "SLS E"
+				jp	NC,OFFSETENDEV		; if offset flag is set,load 4 extra bits
+				add	A,A			; check next bit
+				jp	Z,LOADBITS6		; no more bits left?
+				rl	D			; insert first bit into D
+				add	A,A			; check next bit
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS7		; no more bits left?
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDEV
+	OFFSETINCEV		inc	D			; equivalent to adding 128 to DE
+	OFFSETENDEV		rr	E			; insert inverted fourth bit into E
+				
+	               ; copy previous sequence
+				ex	(SP),HL			; store source,restore destination
+				push	HL			; store destination
+				sbc	HL,DE			; HL = destination - offset - 1
+				pop	DE			; DE = destination
+				ldir
+				pop	HL			; restore source address (compressed data)
+				jp	MAINLOOPEV
+				
+	LOADBITS3OD		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	C
+				rl	B
+				jp	NC,LENVALUESTARTOD	; check end marker
+	EXITOD			pop	DE
+				ret
+				
+	LOADBITS6		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	D			; insert first bit into D
+				add	A,A			; check next bit
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDEV
+				jp	OFFSETINCEV
+				
+	LOADBITS7		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDEV
+				jp	OFFSETINCEV
+				ret
+				
+	PICTURE_DATA		incbin "primo40r.bin.zx7"
+				
+;--------------------------------------------------------------------------------------------------------------------------------------                                   			
+; MUSIC DATA RECORDS				
+								
+	MUSIC_DATA		#include	"Cybernoid_II.sid_2ch.txt"
+				
+				db	LOOP
+				db	0,1,2,3
+
+				
+				end

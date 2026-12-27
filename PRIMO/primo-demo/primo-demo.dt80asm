@@ -1,0 +1,2159 @@
+;----------------------------------------------------------------------------------------------------------------------------------
+; PRIMO 40
+; DEMO
+; (c) 2024 by Béla Szalontai (Fast & Force)
+;----------------------------------------------------------------------------------------------------------------------------------
+				
+				org	$4400
+				genbinary
+
+				ld	sp,STACK_FROM_HERE	; set stack pointer from video page to RAM area
+				ld	a,(16443)
+				and	$7f			; disable NMI
+				ld	(SAVE_PORT0),a
+				out	(0),a
+				
+; draw FAF logo				
+	restart_demo		call	switch_screen_2		; switch display to screen 2 (blank)
+				ld	hl,LOGO_PICTURE_DATA
+				ld	de,$E800		; Video RAM address of 64K Primo screen 1
+				call	ZX7_DECOMPRESS
+				call	switch_screen_1		; switch display back to screen 1
+				ld	(play_port_0_mask1+1),a
+				ld	(play_port_0_mask2+1),a
+				
+; play logo music
+				ld	hl,77			; logo-music length (number of patterns)
+				ld	(pattern_counter+1),hl
+				ld	hl,music_data_logo
+				call	play			; play logo-music
+				
+				
+; draw Primo 40 logo				
+				call	wait_for_1000ms
+				call	wait_for_1000ms
+				ld	hl,FOURTY_PICTURE_DATA
+				ld	de,$C800		; Video RAM address of 64K Primo screen 1
+				call	ZX7_DECOMPRESS
+				call	switch_screen_2
+				ld	(play_port_0_mask1+1),a
+				ld	(play_port_0_mask2+1),a
+				
+; play Primo 40 music
+				ld	hl,64			; mid-music length (number of patterns)
+				ld	(pattern_counter+1),hl
+				ld	hl,music_data_middle
+				call	play
+				
+; draw main picture (galaxy)
+				call	wait_for_1000ms
+				call	wait_for_1000ms
+				ld	hl,MAIN_PICTURE_DATA
+				ld	de,$E800		; Video RAM address of 64K Primo screen 1
+				call	switch_screen_1		; switch display back to screen 1
+				call	ZX7_DECOMPRESS
+				ld	hl,MAIN_PICTURE_DATA
+				ld	de,$C800		; Video RAM address of 64K Primo screen 2
+				call	ZX7_DECOMPRESS
+				ld	hl,MAIN2_PICTURE_DATA
+				ld	de,$A800		; fill scroll_in buffer
+				call	ZX7_DECOMPRESS
+				ld	hl,MAIN3_PICTURE_DATA
+				ld	de,$9100		; fill scroll_in buffer
+				call	ZX7_DECOMPRESS
+				call	save_space_ship2	; initial save of backround of space ship from $C800 page
+				call	save_enemy2		; and enemy
+				
+; init self writing code
+				ld	hl,SCROLL_ITERRATION
+				ld	(iterration+1),hl
+				ld	hl,$0000
+				ld	(psi_pointer+1),hl
+				
+;----------------------------------------------------------------------------------------------------------------------------------
+; main runloop of game
+				
+	RUNLOOP			call	process_scroll_in	; fill scroll_in_buffer from background screen
+				call	scroll_down1		; screen 1 -> screen 2 with 1 line scroll
+				call	restore_ss1		; restore background on screen 1
+				call	restore_enemy1
+				call	save_space_ship1	; screen 1 background -> save
+				call	save_enemy1
+				call	draw_space_ship1	; -> $E800
+				call	draw_enemy1
+				call	switch_screen_1		; switch to screen $E800
+				
+				ld	a,(SPACE_SHIP_X_POS)	; alter space ship position
+				ld	(SPACE_SHIP_X_POS_OLD),a
+				ld	a,(ENEMY_X_POS)		; alter enemy position
+				ld	(ENEMY_X_POS_OLD),a
+				
+				call	process_scroll_in	; fill scroll_in_buffer from background screen
+				call	scroll_down2		; screen 2 -> screen 1 with 1 line scroll
+				call	restore_ss2		; restore background on screen 2
+				call	restore_enemy2
+				call	save_space_ship2	; $C800 -> save
+				call	save_enemy2
+				call	draw_space_ship2	; -> $C800
+				call	draw_enemy2
+				call	switch_screen_2		; switch to screen $C800
+				
+; handle space-ship movement
+				ld	a,(SPACE_SHIP_DIRECTION)
+				or	a
+				jp	nz,SS_LEFT
+				ld	a,(SPACE_SHIP_X_POS)	; alter space ship position
+				inc	a
+				ld	(SPACE_SHIP_X_POS),a
+				cp	30
+				jp	nz,iterration
+				ld	a,1			; change from right to left
+				ld	(SPACE_SHIP_DIRECTION),a
+				jp	iterration
+	SS_LEFT			ld	a,(SPACE_SHIP_X_POS)	; alter space ship position
+				dec	a
+				ld	(SPACE_SHIP_X_POS),a
+				jp	nz,iterration
+				ld	a,0			; change from left to right	
+				ld	(SPACE_SHIP_DIRECTION),a
+				
+	iterration		ld	hl,SCROLL_ITERRATION
+				dec	hl
+				ld	(iterration+1),hl
+				ld	a,h
+				or	l
+				jp	nz,RUNLOOP
+; finish demo
+				call	wait_for_1000ms
+				call	wait_for_1000ms
+				call	wait_for_1000ms
+				call	wait_for_1000ms
+				call	switch_screen_2		; switch display to screen 2
+				ld	hl,END_PICTURE_DATA
+				ld	de,$E800		; Video RAM address of 64K Primo screen 1
+				call	ZX7_DECOMPRESS
+				call	switch_screen_1		; switch display back to screen 1
+				ld	(play_port_0_mask1+1),a
+				ld	(play_port_0_mask2+1),a
+				
+				ld	hl,900			; end-music length (number of patterns)
+				ld	(pattern_counter+1),hl
+				ld	hl,music_data_end
+				call	play			; play end-music
+				
+				call	wait_for_1000ms
+				call	wait_for_1000ms
+				ld	hl,LOGO_PICTURE_DATA
+				ld	de,$C800		; Video RAM address of 64K Primo screen 1
+				call	ZX7_DECOMPRESS
+				call	switch_screen_2		; switch display back to screen 1		
+;----------------------------------------------------------------------------------------------------------------------------------
+; end of program
+	endofdemo		jp	restart_demo
+				
+;----------------------------------------------------------------------------------------------------------------------------------
+; screen subroutines	
+				
+	switch_screen_1		call	wait_for_vsync
+				ld	a,(SAVE_PORT0)
+				set	3,a			; D3 = 1 -> normal screen address ($E800)
+				out	(0),a
+				ret
+				
+	switch_screen_2		call	wait_for_vsync
+				ld	a,(SAVE_PORT0)
+				res	3,a			; D3 = 0 -> screen address is 8k lower ($C800)
+				out	(0),a
+				ret
+				
+	wait_for_vsync		in	a,(0)
+				and	$20			; testind VSYNC (D5) bit of input port 0
+				jp	z,wait_for_vsync	; wait for vertical sync (D5 == 1)
+				ret
+				
+	wait_for_vsync_end	in	a,(0)
+				and	$20			; testind VSYNC (D5) bit of input port 0
+				jp	z,wait_for_vsync_end	; wait for vertical sync (D5 == 1)
+	wfve			in	a,(0)
+				and	$20
+				jp	nz,wfve			; wait for end of vertical sync (D5 == 0)
+				ret
+				
+	wait_for_1000ms		ld	b,50
+	wf1000			call	wait_for_vsync_end
+				djnz	wf1000
+				ret
+				
+;----------------------------------------------------------------------------------------------------------------------------------
+; draw subroutines
+; Primo 64K RAM map
+; 	C800-DFFF	screen 2	1800 bytes
+; 	E000-E7FF	free
+;	E800-FFFF	screen 1	1800 (6144) bytes
+				
+	process_scroll_in	ld	hl,$A800+32*192-32
+	psi_pointer		ld	bc,$0000		; actual scroll_in background picture pointer			
+				or	a			; clear carry
+				sbc	hl,bc			; calculate background buffer scroll_in position
+				ld	(scroll_in_buffer),hl	; save new position
+				ld	hl,(psi_pointer+1)
+				ld	bc,32
+				add	hl,bc
+				ld	(psi_pointer+1),hl	; alter pointer
+				ret
+				
+	scroll_down1		ld	hl,$DFFF-32		; copy screen 2 to screen 1 with scroll down
+				ld	de,$FFFF
+				ld	bc,32*191
+				lddr
+				ld	hl,(scroll_in_buffer)	; copy scroll-in buffer to screen 1 first line
+				ld	de,$E800
+				ld	bc,32
+				ldir
+				ret
+				
+	scroll_down2		ld	hl,$FFFF-32		; copy screen 1 to screen 2 with scroll down
+				ld	de,$DFFF
+				ld	bc,32*191
+				lddr
+				ld	hl,(scroll_in_buffer)	; copy scroll-in buffer to screen 2 first line
+				ld	de,$C800
+				ld	bc,32
+				ldir
+				ret
+				
+; SPACE_SHIP subroutines
+	draw_space_ship2	ld	de,$C800+(192-32)*32
+				jp	draw_space_ship
+				
+	draw_space_ship1	ld	de,$E800+(192-32)*32
+	draw_space_ship		ld	hl,SPACE_SHIP_UP
+				ld	a,(SPACE_SHIP_X_POS)	; correction of x pos os space ship
+				add	a,e
+				ld	e,a
+				ld	a,12
+				ld	(draw_ss_cnt+1),a
+	draw_ss			ld	a,(hl)			; 1st byte of spaceship with OR
+				ld	b,a
+				ld	a,(de)
+				or	b
+				ld	(de),a
+				inc	hl
+				inc	de
+				ld	a,(hl)			; 2nd byte of spaceship with OR
+				ld	b,a
+				ld	a,(de)
+				or	b
+				ld	(de),a
+				inc	hl
+				;ldi				; full redraw no mask	
+				;ldi
+				ld	bc,32-1
+				ex	de,hl
+				add	hl,bc
+				ex	de,hl
+	draw_ss_cnt		ld	a,12
+				dec	a
+				ld	(draw_ss_cnt+1),a
+				jp	nz,draw_ss
+				ret
+				
+	save_space_ship1	ld	hl,$E800+(192-32)*32	; screen 2 ship's coordinates (Y = 192-32, X = 10*8)
+				ld	de,SPACE_SHIP_SAVE
+				ld	a,(SPACE_SHIP_X_POS)	; correction of x pos of space ship
+				add	a,l
+				ld	l,a
+				ld	a,12
+	save_ss1		ldi
+				ldi
+				ld	bc,32-2
+				add	hl,bc
+				dec	a
+				jp	nz,save_ss1
+				ret
+				
+	save_space_ship2	ld	hl,$C800+(192-32)*32	; screen 2 ship's coordinates (Y = 192-32, X = 10*8)
+				ld	de,SPACE_SHIP_SAVE
+				ld	a,(SPACE_SHIP_X_POS)	; correction of x pos os space ship
+				add	a,l
+				ld	l,a
+				ld	a,12
+	save_ss2		ldi
+				ldi
+				ld	bc,32-2
+				add	hl,bc
+				dec	a
+				jp	nz,save_ss2
+				ret
+				
+	restore_ss1		ld	hl,SPACE_SHIP_SAVE
+				ld	de,$E800+(192-32)*32+32	; +32 because already scrolled down
+				ld	a,(SPACE_SHIP_X_POS_OLD); correction of x pos os space ship
+				add	a,e
+				ld	e,a
+				ld	a,12
+	rest_ss1		ldi
+				ldi
+				ld	bc,32-2
+				ex	de,hl
+				add	hl,bc
+				ex	de,hl
+				dec	a
+				jp	nz,rest_ss1
+				ret
+				
+	restore_ss2		ld	hl,SPACE_SHIP_SAVE
+				ld	de,$C800+(192-32)*32+32	; +32 because already scrolled down
+				ld	a,(SPACE_SHIP_X_POS_OLD); correction of x pos os space ship
+				add	a,e
+				ld	e,a
+				ld	a,12
+	rest_ss2		ldi
+				ldi
+				ld	bc,32-2
+				ex	de,hl
+				add	hl,bc
+				ex	de,hl
+				dec	a
+				jp	nz,rest_ss2
+				ret
+				
+; ENEMY subroutines
+	draw_enemy2		ld	de,$C800+(32)*32
+				jp	draw_enemy
+				
+	draw_enemy1		ld	de,$E800+(32)*32
+	draw_enemy		ld	hl,SPACE_SHIP_DOWN
+				ld	a,(ENEMY_X_POS)		; correction of x pos os space ship
+				add	a,e
+				ld	e,a
+				ld	a,12
+				ld	(draw_en_cnt+1),a
+	draw_en			ld	a,(hl)			; 1st byte of spaceship with OR
+				ld	b,a
+				ld	a,(de)
+				or	b
+				ld	(de),a
+				inc	hl
+				inc	de
+				ld	a,(hl)			; 2nd byte of spaceship with OR
+				ld	b,a
+				ld	a,(de)
+				or	b
+				ld	(de),a
+				inc	hl
+				;ldi				; full redraw no mask	
+				;ldi
+				ld	bc,32-1
+				ex	de,hl
+				add	hl,bc
+				ex	de,hl
+	draw_en_cnt		ld	a,12
+				dec	a
+				ld	(draw_en_cnt+1),a
+				jp	nz,draw_en
+				ret
+				
+	save_enemy1		ld	hl,$E800+(32)*32	; screen 2 ship's coordinates (Y = 192-32, X = 10*8)
+				ld	de,ENEMY_SAVE
+				ld	a,(ENEMY_X_POS)		; correction of x pos of space ship
+				add	a,l
+				ld	l,a
+				ld	a,12
+	save_en1		ldi
+				ldi
+				ld	bc,32-2
+				add	hl,bc
+				dec	a
+				jp	nz,save_en1
+				ret
+				
+	save_enemy2		ld	hl,$C800+(32)*32	; screen 2 ship's coordinates (Y = 192-32, X = 10*8)
+				ld	de,ENEMY_SAVE
+				ld	a,(ENEMY_X_POS)		; correction of x pos os space ship
+				add	a,l
+				ld	l,a
+				ld	a,12
+	save_en2		ldi
+				ldi
+				ld	bc,32-2
+				add	hl,bc
+				dec	a
+				jp	nz,save_en2
+				ret
+				
+	restore_enemy1		ld	hl,ENEMY_SAVE
+				ld	de,$E800+(32)*32+32	; +32 because already scrolled down
+				ld	a,(ENEMY_X_POS_OLD)	; correction of x pos os space ship
+				add	a,e
+				ld	e,a
+				ld	a,12
+	rest_en1		ldi
+				ldi
+				ld	bc,32-2
+				ex	de,hl
+				add	hl,bc
+				ex	de,hl
+				dec	a
+				jp	nz,rest_en1
+				ret
+				
+	restore_enemy2		ld	hl,ENEMY_SAVE
+				ld	de,$C800+(32)*32+32	; +32 because already scrolled down
+				ld	a,(ENEMY_X_POS_OLD)	; correction of x pos os space ship
+				add	a,e
+				ld	e,a
+				ld	a,12
+	rest_en2		ldi
+				ldi
+				ld	bc,32-2
+				ex	de,hl
+				add	hl,bc
+				ex	de,hl
+				dec	a
+				jp	nz,rest_en2
+				ret
+;----------------------------------------------------------------------------------------------------------------------------------
+; game variables, definitions
+				
+	SCROLL_ITERRATION	equ	188			; lines of scroll	
+	SPACE_SHIP_INIT_X_POS	equ	0
+	ENEMY_INIT_X_POS	equ	15
+				
+	scroll_in_buffer	dw	0
+	SAVE_PORT0		db	0
+	SPACE_SHIP_DIRECTION	db	0
+	SPACE_SHIP_X_POS	db	SPACE_SHIP_INIT_X_POS
+	SPACE_SHIP_X_POS_OLD	db	SPACE_SHIP_INIT_X_POS
+				
+	ENEMY_DIRECTION		db	0
+	ENEMY_X_POS		db	ENEMY_INIT_X_POS
+	ENEMY_X_POS_OLD		db	ENEMY_INIT_X_POS
+				
+;----------------------------------------------------------------------------------------------------------------------------------
+; music player engine: squat by Shiru, 06'17
+;Squeeker like, just without the output value table
+;4 channels of tone with different duty cycle
+;sample drums, non-interrupting
+;customizeable noise percussion, interrupting
+				
+;music data is all 16-bit words, first control then a few optional ones
+				
+;control word is PSSSSSSS DDDN4321, where P=percussion,S=speed, D=drum, N=noise mode, 4321=channels
+;D triggers non-interruping sample drum
+;P trigger
+;if 1, channel 1 freq follows
+;if 2, channel 2 freq follows
+;if 3, channel 3 freq follows
+;if 4, channel 4 freq follows
+;if N, channel 4 mode follows, it is either $0000 (normal) or $04cb (noise)
+;if P, percussion follows, LSB=volume, MSB=pitch
+				
+	RLC_H			equ	$04cb			;to enable noise mode
+	NOP_2			equ	$0000			;to disable noise mode
+	RLC_HL			equ	$06cb			;to enable sample reading
+	ADD_IX_IX		equ	$29dd			;to disable sample reading
+				
+	save_sp			dw	0
+				
+	play			
+				
+				ld	(save_sp),sp
+				
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				inc	hl
+				ld	(pattern_ptr+1),de
+				
+				ld	e,(hl)
+				inc	hl
+				ld	d,(hl)
+				
+				ld	(loop_ptr+1),de
+				
+				dec	hl
+				ld	(sample_list+1),hl
+				
+				ld	hl,ADD_IX_IX
+				ld	(sample_read),hl
+				ld	hl,NOP_2		;normal mode
+				ld	(noise_mode),hl
+				
+				ld	ix,0			;needs to be 0 to skip sample reading
+				
+				ld	c,0
+				exx
+				ld	de,$0808		;sample bit counter and reload value
+	play_loop		
+				
+	pattern_ptr		
+				ld	sp,0
+				
+	return_loop		
+				
+				pop	bc			;control word
+								;B=duration of the row (0=loop)
+								;C=flags DDDN4321 (Drum, Noise, 1-4 channel update)
+				ld	a,b
+				or	a
+				jp	nz,no_loop
+				
+	loop_ptr		
+				ld	sp,0
+				
+				jp	return_loop
+				
+	no_loop			
+				
+				ld	a,c
+				
+				rra
+				jr	nc,skip_note_0
+				
+				pop	hl
+				ld	(ch0_add),hl
+				
+	skip_note_0		
+				
+				rra
+				jr	nc,skip_note_1
+				
+				pop	hl
+				ld	(ch1_add),hl
+				
+	skip_note_1		
+				
+				rra
+				jr	nc,skip_note_2
+				
+				pop	hl
+				ld	(ch2_add),hl
+				
+	skip_note_2		
+				
+				rra
+				jr	nc,skip_note_3
+				
+				pop	hl
+				ld	(ch3_add),hl
+				
+	skip_note_3		
+				
+				rra
+				jr	nc,skip_mode_change
+				
+				pop	hl			;nop:nop or rlc h
+				ld	(noise_mode),hl
+				
+	skip_mode_change	
+				
+				and	7
+				jp	z,skip_drum
+				
+	sample_list		
+				ld	hl,0			;sample_list-2
+				add	a,a
+				add	a,l
+				ld	l,a
+				ld	a,(hl)
+				inc	l
+				ld	h,(hl)
+				ld	l,a
+				ld	(sample_ptr+1),hl
+				ld	hl,RLC_HL
+				ld	(sample_read),hl
+				
+	skip_drum		
+				
+				bit	7,b			;check percussion flag
+				jp	z,skip_percussion
+				
+				res	7,b			;clear percussion flag
+				dec	b			;compensate speed
+				
+				ld	(noise_bc+1),bc
+				ld	(noise_de+1),de
+				
+				pop	hl			;read percussion parameters
+				
+				ld	a,l			;noise volume
+				ld	(noise_volume+1),a
+				ld	b,h			;noise pitch
+				ld	c,h
+				ld	de,$2174		;utz's rand seed			
+				exx
+				ld	bc,811			;noise duration, takes as long as inner sound loop
+				
+	noise_loop		
+				
+				exx				;4
+				dec	c			;4
+				jr	nz,noise_skip		;7/12
+				ld	c,b			;4
+				add	hl,de			;11
+				rlc	h			;8		utz's noise generator idea
+				inc	d			;4		improves randomness
+				jp	noise_next		;10
+				
+	noise_skip		
+				
+				jr	$+2			;12
+				jr	$+2			;12
+				nop				;4
+				nop				;4
+				
+	noise_next		
+				
+				ld	a,h			;4
+				
+	noise_volume		
+				cp	$80			;7
+				sbc	a,a			;4
+				
+				and	$10			; 7 	PRIMO sound bit
+	play_port_0_mask1	or	109			; 7     PRIMO disable NMI
+				out	(0),a			;11
+				
+				
+				
+				exx				;4
+				
+				dec	bc			;6
+				ld	a,b			;4
+				or	c			;4
+				jp	nz,noise_loop		;10=106t
+				
+				exx
+				
+	noise_bc		
+				ld	bc,0
+	noise_de		
+				ld	de,0
+				
+				
+				
+	skip_percussion		
+				
+				ld	(pattern_ptr+1),sp
+				
+	sample_ptr		
+				ld	hl,0
+				
+				ld	c,0			;internal loop runs 256 times
+				
+	sound_loop		
+				
+	sample_read		
+				rlc	(hl)			;15 	rotate sample bits in place, rl (hl) or add ix,ix (dummy operation)
+				sbc	a,a			;4		sbc a,a to make bit into 0 or 255, or xor a to keep it 0
+				
+				dec	e			;4--+	count bits
+				jp	z,sample_cycle		;10 |
+				jp	sample_next		;10
+				
+	sample_cycle		
+				
+				ld	e,d			;4	|	reload counter
+				inc	hl			;6--+	advance pointer --24t
+				
+	sample_next		
+				
+				exx				;4		squeeker type unrolled code
+				ld	b,a			;4		sample mask
+				xor	a			;4
+				
+				ld	sp,sound_list		;10
+				
+				pop	de			;10		ch0_acc
+				pop	hl			;10		ch0_add
+				add	hl,de			;11
+				rla				;4
+				ld	(ch0_acc),hl		;16
+				
+				pop	de			;10		ch1_acc
+				pop	hl			;10		ch1_add
+				add	hl,de			;11
+				rla				;4
+				ld	(ch1_acc),hl		;16
+				
+				pop	de			;10		ch2_acc
+				pop	hl			;10		ch2_add
+				add	hl,de			;11
+				rla				;4
+				ld	(ch2_acc),hl		;16
+				
+				pop	de			;10		ch3_acc
+				pop	hl			;10		ch3_add
+				add	hl,de			;11
+				
+	noise_mode		
+				ds	2,0			;8		rlc h for noise effects
+				
+				rla				;4
+				ld	(ch3_acc),hl		;16
+				
+				add	a,c			;4		no table like in Squeeker, channels summed as is, for uneven 'volume'
+				add	a,$ff			;7
+				sbc	a,$ff			;7
+				ld	c,a			;4
+				sbc	a,a			;4
+				
+				or	b			;4		mix sample
+				
+				and	$10			; 7 	PRIMO sound bit
+	play_port_0_mask2	or	109			; 7     PRIMO disable NMI
+				out	(0),a			;11
+				
+				exx				;4
+				
+				
+				dec	c			;4
+				jp	nz,sound_loop		;10=336t
+				
+				
+				dec	hl			;last byte of a 256/8 byte sample packet is $80 means it was the last packet
+				ld	a,(hl)
+				inc	hl
+				cp	$80
+				jr	nz,sample_no_stop
+				
+				ld	hl,ADD_IX_IX
+				ld	(sample_read),hl	;disable sample reading
+				
+	sample_no_stop		
+				
+				djnz	sound_loop
+				
+	pattern_counter		ld	hl,1
+				dec	hl
+				ld	(pattern_counter+1),hl
+				ld	a,h
+				or	l
+				jp	z,finish_play
+				
+				ld	(sample_ptr+1),hl
+				
+				jp	play_loop
+				
+	finish_play		exx
+				ld	sp,(save_sp)		; restore Stack Pointer				
+				ret
+				
+;--------------------------------------------------------------------------------------------------------------------------------------                                   
+; ZX7_DECOMPRESS - HL: Compressed data, DE: Target address
+				
+	ZX7_DECOMPRESS						;di				; disable interrupts               
+	DZX7STANDARD		ld	A,$80
+	COPYBYTELOOPEV		ldi				; copy literal byte
+	MAINLOOPEV		add	A,A			; check next bit
+				jp	Z,LOADBITS1		; no more bits left?
+				jp	C,LENSIZESTARTOD	; next bit indicates either literal or sequence
+				
+	COPYBYTELOOPOD		ldi				; copy literal byte
+	MAINLOOPOD		add	A,A			; check next bit
+				jp	NC,COPYBYTELOOPEV	; next bit indicates either literal or sequence
+				
+	               ; determine number of bits used for length (Elias gamma coding)
+	LENSIZESTARTEV		push	DE
+				ld	BC,1
+				ld	D,B
+	LENSIZELOOPEV		inc	D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS2EV		; no more bits left?
+				jp	NC,LENSIZELOOPEV
+				jp	LENVALUESTARTEV
+				
+	               ; determine number of bits used for length (Elias gamma coding)
+	LENSIZESTARTOD		push	DE
+				ld	BC,1
+				ld	D,B
+	LENSIZELOOPOD		inc	D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS2OD		; no more bits left?
+				jp	NC,LENSIZELOOPOD
+				jp	LENVALUESTARTOD
+				
+	               ; determine length
+	LENVALUELOOPEV		add	A,A			; check next bit
+				jp	Z,LOADBITS3EV		; no more bits left?
+				rl	C
+				rl	B
+				jp	C,EXITEV		; check end marker
+	LENVALUESTARTEV		dec	D
+				jp	NZ,LENVALUELOOPEV
+				inc	BC			; adjust length
+				
+				   ; determine offset                           
+	OFFSETSTARTOD		ld	E,(HL)			; load offset flag (1 bit) + offset value (7 bits)
+				inc	HL
+				sll	E			; opcode for undocumented instruction "SLL E" aka "SLS E"
+				jp	NC,OFFSETENDOD		; if offset flag is set,load 4 extra bits
+				add	A,A			; check next bit
+				rl	D			; insert first bit into D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS4		; no more bits left?
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS5		; no more bits left?
+				ccf
+				jp	C,OFFSETENDOD
+	OFFSETINCOD		inc	D			; equivalent to adding 128 to DE
+	OFFSETENDOD		rr	E			; insert inverted fourth bit into E
+				
+	               ; copy previous sequence
+				ex	(SP),HL			; store source,restore destination
+				push	HL			; store destination
+				sbc	HL,DE			; HL = destination - offset - 1
+				pop	DE			; DE = destination
+				ldir
+				pop	HL			; restore source address (compressed data)
+				jp	MAINLOOPOD
+				
+	LOADBITS1		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				jp	C,LENSIZESTARTOD	; next bit indicates either literal or sequence
+				jp	COPYBYTELOOPOD
+				
+	LOADBITS2EV		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				jp	NC,LENSIZELOOPEV
+				jp	LENVALUESTARTEV
+				
+	LOADBITS2OD		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				jp	NC,LENSIZELOOPOD
+				jp	LENVALUESTARTOD
+				
+	LOADBITS3EV		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	C
+				rl	B
+				jp	NC,LENVALUESTARTEV	; check end marker
+	EXITEV			pop	DE
+				ret
+				
+	LOADBITS4		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDOD
+				jp	OFFSETINCOD
+				
+	LOADBITS5		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				ccf
+				jp	C,OFFSETENDOD
+				jp	OFFSETINCOD
+				
+	               ; determine length
+	LENVALUELOOPOD		add	A,A			; check next bit
+				jp	Z,LOADBITS3OD		; no more bits left?
+				rl	C
+				rl	B
+				jp	C,EXITOD		; check end marker
+	LENVALUESTARTOD		dec	D
+				jp	NZ,LENVALUELOOPOD
+				inc	BC			; adjust length                              
+				
+	               ; determine offset
+	OFFSETSTARTEV		ld	E,(HL)			; load offset flag (1 bit) + offset value (7 bits)
+				inc	HL
+				sll	E			; opcode for undocumented instruction "SLL E" aka "SLS E"
+				jp	NC,OFFSETENDEV		; if offset flag is set,load 4 extra bits
+				add	A,A			; check next bit
+				jp	Z,LOADBITS6		; no more bits left?
+				rl	D			; insert first bit into D
+				add	A,A			; check next bit
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				jp	Z,LOADBITS7		; no more bits left?
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDEV
+	OFFSETINCEV		inc	D			; equivalent to adding 128 to DE
+	OFFSETENDEV		rr	E			; insert inverted fourth bit into E
+				
+	               ; copy previous sequence
+				ex	(SP),HL			; store source,restore destination
+				push	HL			; store destination
+				sbc	HL,DE			; HL = destination - offset - 1
+				pop	DE			; DE = destination
+				ldir
+				pop	HL			; restore source address (compressed data)
+				jp	MAINLOOPEV
+				
+	LOADBITS3OD		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	C
+				rl	B
+				jp	NC,LENVALUESTARTOD	; check end marker
+	EXITOD			pop	DE
+				ret
+				
+	LOADBITS6		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	D			; insert first bit into D
+				add	A,A			; check next bit
+				rl	D			; insert second bit into D
+				add	A,A			; check next bit
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDEV
+				jp	OFFSETINCEV
+				
+	LOADBITS7		ld	A,(HL)			; load another group of 8 bits
+				inc	HL
+				rla
+				rl	D			; insert third bit into D
+				add	A,A			; check next bit
+				ccf
+				jp	C,OFFSETENDEV
+				jp	OFFSETINCEV
+				ret
+				
+	LOGO_PICTURE_DATA	incbin	"primo-demo-logo.bin.zx7"
+	MAIN_PICTURE_DATA	incbin	"primo-demo-main.bin.zx7"
+	MAIN2_PICTURE_DATA	incbin	"primo-demo-main2.bin.zx7"
+	MAIN3_PICTURE_DATA	incbin	"primo-demo-main3.bin.zx7"
+	END_PICTURE_DATA	incbin	"primo-demo-end.bin.zx7"
+	FOURTY_PICTURE_DATA	incbin	"primo-demo-40.bin.zx7"
+				
+				
+	SPACE_SHIP_UP		db	$01,$80
+				db	$01,$80
+				db	$11,$88
+				db	$11,$88
+				db	$97,$E9
+				db	$9E,$79
+				db	$99,$99
+				db	$BE,$7D
+				db	$F9,$9F
+				db	$9E,$79
+				db	$87,$E1
+				db	$80,$01
+				
+	SPACE_SHIP_DOWN		db	$80,$01
+				db	$87,$E1
+				db	$9E,$79
+				db	$F9,$9F
+				db	$BE,$7D
+				db	$99,$99
+				db	$9E,$79
+				db	$97,$E9
+				db	$11,$88
+				db	$11,$88
+				db	$01,$80
+				db	$01,$80
+				
+	SPACE_SHIP_SAVE		ds	32,0
+	ENEMY_SAVE		ds	32,0
+				
+;--------------------------------------------------------------------------------------------------------------------------------------                                   			
+; MUSIC DATA RECORDS				
+				
+	;align 2
+				
+	;variables in the sound_list can't be reordered because of stack-based fetching
+				
+	sound_list		
+				
+	ch0_add			dw	0
+	ch0_acc			dw	0
+	ch1_add			dw	0
+	ch1_acc			dw	0
+	ch2_add			dw	0
+	ch2_acc			dw	0
+	ch3_add			dw	0
+	ch3_acc			dw	0
+				
+				
+;compiled music data for end-music
+				
+	;align 2
+				nop
+	music_data_end		
+				dw	.pattern_end
+				dw	.loop_end
+				
+;sample data for logo music
+				
+	.sample_list_end	
+				dw	.sample_1
+				dw	.sample_2
+				dw	.sample_3
+				dw	.sample_4
+				dw	.sample_5
+				dw	.sample_6
+				dw	.sample_7
+				
+	;align 256/8
+				
+	.sample_1		
+				db	0,0,0,13,255,255,255,255,255,255,255,252,0,0,0,0
+				db	0,0,0,0,0,0,0,0,0,0,1,255,255,255,255,255
+				db	255,253,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+				db	0,0,0,0,0,0,0,0,0,0,0,0,0,158,255,255
+				db	249,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+				db	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+				db	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+				db	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128
+	.sample_2		
+				db	1,255,255,240,0,0,0,127,255,255,128,0,0,3,255,255
+				db	192,0,0,0,191,255,80,0,0,0,3,255,248,0,0,0
+				db	14,255,252,0,0,0,0,125,250,32,0,0,0,11,242,132
+				db	0,0,0,43,250,0,0,0,0,2,53,161,0,0,0,0
+				db	255,164,0,0,0,0,147,64,0,0,0,0,6,0,0,0
+				db	0,2,165,2,0,0,0,0,2,64,0,0,0,0,0,0
+				db	0,0,0,0,73,224,0,0,0,0,71,196,0,0,0,0
+				db	0,17,64,0,0,0,0,0,64,0,0,0,0,0,0,0
+				db	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+				db	4,93,128,0,0,0,22,128,0,0,0,0,0,0,0,128
+	.sample_3		
+				db	0,0,0,80,131,4,128,0,2,17,128,0,0,0,0,160
+				db	4,74,0,0,0,2,64,0,128,0,16,0,0,0,0,0
+				db	0,0,0,0,56,2,0,0,0,0,0,0,0,0,0,0
+				db	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128
+	.sample_4		
+	.sample_5		
+	.sample_6		
+	.sample_7		
+				
+				
+				
+	.pattern_end		
+				dw	$61f,$0,$268,$0,$0,NOP_2
+				dw	$602,$268
+				dw	$602,$4d1
+				dw	$602,$268
+				dw	$662,$268
+				dw	$602,$268
+				dw	$602,$4d1
+				dw	$602,$268
+				dw	$602,$19b
+				dw	$602,$19b
+				dw	$602,$337
+				dw	$602,$19b
+				dw	$662,$19b
+				dw	$602,$19b
+				dw	$662,$337
+				dw	$662,$19b
+				dw	$602,$268
+				dw	$602,$268
+				dw	$602,$4d1
+				dw	$602,$268
+				dw	$662,$268
+				dw	$602,$268
+				dw	$602,$4d1
+				dw	$602,$268
+				dw	$602,$1cd
+				dw	$602,$1cd
+				dw	$602,$39b
+				dw	$602,$1cd
+				dw	$662,$1cd
+				dw	$602,$1cd
+				dw	$662,$39b
+				dw	$662,$1cd
+				dw	$602,$268
+				dw	$602,$268
+				dw	$602,$4d1
+				dw	$602,$268
+				dw	$662,$268
+				dw	$602,$268
+				dw	$602,$4d1
+				dw	$602,$268
+				dw	$602,$19b
+				dw	$602,$19b
+				dw	$602,$337
+				dw	$602,$19b
+				dw	$662,$19b
+				dw	$602,$19b
+				dw	$662,$337
+				dw	$662,$19b
+				dw	$602,$1cd
+				dw	$602,$1cd
+				dw	$662,$39b
+				dw	$662,$1cd
+				dw	$662,$1cd
+				dw	$602,$1cd
+				dw	$662,$39b
+				dw	$602,$1cd
+				dw	$622,$268
+				dw	$602,$268
+				dw	$642,$4d1
+				dw	$602,$268
+				dw	$642,$268
+				dw	$642,$268
+				dw	$622,$4d1
+				dw	$602,$268
+				dw	$62f,$134,$268,$0,$0
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$cd,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$643,$19b,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$623,$134,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$e6,$1cd
+				dw	$643,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$623,$134,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$cd,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$643,$19b,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$623,$e6,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$623,$134,$268
+				dw	$643,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$623,$134,$4d1
+				dw	$603,$0,$268
+				dw	$62f,$e6,$1cd,$895,$0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$885
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$b74
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64b,$2b4,$268,$b64
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$627,$e6,$1cd,$ad0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$ac0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$737
+				dw	$642,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64b,$2b4,$268,$727
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$623,$e6,$1cd
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$643,$206,$1cd
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$ad0
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64f,$2b4,$268,$819,$ac0
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$62f,$15a,$2b4,$66e,$809
+				dw	$602,$2b4
+				dw	$663,$15a,$568
+				dw	$602,$2b4
+				dw	$64b,$337,$2b4,$65e
+				dw	$602,$2b4
+				dw	$663,$15a,$568
+				dw	$602,$2b4
+				dw	$627,$e6,$1cd,$44a
+				dw	$642,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$43a
+				dw	$602,$1cd
+				dw	$623,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$e6,$1cd,$895
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$885
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$b74
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64b,$2b4,$268,$b64
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$627,$e6,$1cd,$ad0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$ac0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$737
+				dw	$642,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64b,$2b4,$268,$727
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$623,$e6,$1cd
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$643,$206,$1cd
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$ad0
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64f,$2b4,$268,$819,$ac0
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$62f,$15a,$2b4,$66e,$809
+				dw	$602,$2b4
+				dw	$663,$15a,$568
+				dw	$602,$2b4
+				dw	$64b,$337,$2b4,$65e
+				dw	$602,$2b4
+				dw	$663,$15a,$568
+				dw	$602,$2b4
+				dw	$627,$e6,$1cd,$44a
+				dw	$642,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$43a
+				dw	$602,$1cd
+				dw	$623,$e6,$39b
+				dw	$602,$1cd
+				dw	$62f,$134,$268,$5ba,$0
+				dw	$607,$0,$268,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$64f,$268,$268,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$62f,$cd,$19b,$3d2,$5aa
+				dw	$60f,$0,$19b,$0,$0
+				dw	$60f,$cd,$337,$3d2,$3c2
+				dw	$60f,$0,$19b,$0,$0
+				dw	$64f,$19b,$19b,$3d2,$3c2
+				dw	$60b,$0,$19b,$0
+				dw	$60b,$cd,$337,$3c2
+				dw	$603,$0,$19b
+				dw	$627,$134,$268,$5ba
+				dw	$607,$0,$268,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$64f,$268,$268,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$62f,$e6,$1cd,$44a,$5aa
+				dw	$64f,$0,$1cd,$0,$0
+				dw	$60f,$e6,$39b,$44a,$43a
+				dw	$60f,$0,$1cd,$0,$0
+				dw	$64f,$1cd,$1cd,$44a,$43a
+				dw	$60f,$0,$1cd,$0,$0
+				dw	$60f,$e6,$39b,$44a,$43a
+				dw	$60b,$0,$1cd,$0
+				dw	$62f,$134,$268,$9a2,$43a
+				dw	$603,$0,$268
+				dw	$60b,$134,$4d1,$992
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$627,$cd,$19b,$66e
+				dw	$603,$0,$19b
+				dw	$60b,$cd,$337,$65e
+				dw	$603,$0,$19b
+				dw	$643,$19b,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$627,$e6,$1cd,$737
+				dw	$603,$0,$1cd
+				dw	$60b,$e6,$39b,$727
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$627,$134,$268,$4d1
+				dw	$643,$0,$268
+				dw	$60b,$134,$4d1,$4c1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$623,$134,$4d1
+				dw	$603,$0,$268
+				dw	$62f,$134,$268,$5ba,$0
+				dw	$607,$0,$268,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$64f,$268,$268,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$62f,$cd,$19b,$3d2,$5aa
+				dw	$60f,$0,$19b,$0,$0
+				dw	$60f,$cd,$337,$3d2,$3c2
+				dw	$60f,$0,$19b,$0,$0
+				dw	$64f,$19b,$19b,$3d2,$3c2
+				dw	$60b,$0,$19b,$0
+				dw	$60b,$cd,$337,$3c2
+				dw	$603,$0,$19b
+				dw	$627,$134,$268,$5ba
+				dw	$607,$0,$268,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$64f,$268,$268,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$62f,$e6,$1cd,$44a,$5aa
+				dw	$64f,$0,$1cd,$0,$0
+				dw	$60f,$e6,$39b,$44a,$43a
+				dw	$60f,$0,$1cd,$0,$0
+				dw	$64f,$1cd,$1cd,$44a,$43a
+				dw	$60f,$0,$1cd,$0,$0
+				dw	$60f,$e6,$39b,$44a,$43a
+				dw	$60b,$0,$1cd,$0
+				dw	$62f,$134,$268,$e6e,$43a
+				dw	$603,$0,$268
+				dw	$60b,$134,$4d1,$e5e
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$607,$134,$4d1,$1033
+				dw	$603,$0,$268
+				dw	$62f,$cd,$19b,$e6e,$1023
+				dw	$603,$0,$19b
+				dw	$60f,$cd,$337,$cdc,$e5e
+				dw	$603,$0,$19b
+				dw	$64f,$19b,$19b,$c23,$ccc
+				dw	$603,$0,$19b
+				dw	$60f,$cd,$337,$ad0,$c13
+				dw	$603,$0,$19b
+				dw	$62f,$e6,$1cd,$737,$ac0
+				dw	$603,$0,$1cd
+				dw	$60b,$e6,$39b,$727
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$623,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$627,$134,$268,$9a2
+				dw	$643,$0,$268
+				dw	$64b,$134,$4d1,$992
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$643,$0,$268
+				dw	$623,$134,$4d1
+				dw	$603,$0,$268
+				dw	$62f,$e6,$1cd,$895,$0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$885
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$b74
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64b,$2b4,$268,$b64
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$627,$e6,$1cd,$ad0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$ac0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$737
+				dw	$642,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64b,$2b4,$268,$727
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$623,$e6,$1cd
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$643,$206,$1cd
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$ad0
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64f,$2b4,$268,$819,$ac0
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$62f,$15a,$2b4,$66e,$809
+				dw	$602,$2b4
+				dw	$663,$15a,$568
+				dw	$602,$2b4
+				dw	$64b,$337,$2b4,$65e
+				dw	$602,$2b4
+				dw	$663,$15a,$568
+				dw	$602,$2b4
+				dw	$627,$e6,$1cd,$44a
+				dw	$642,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$43a
+				dw	$602,$1cd
+				dw	$623,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$e6,$1cd,$895
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$885
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$b74
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64b,$2b4,$268,$b64
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$627,$e6,$1cd,$ad0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$ac0
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$737
+				dw	$642,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64b,$2b4,$268,$727
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$623,$e6,$1cd
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$643,$206,$1cd
+				dw	$602,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$627,$134,$268,$ad0
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$64f,$2b4,$268,$819,$ac0
+				dw	$602,$268
+				dw	$663,$134,$4d1
+				dw	$602,$268
+				dw	$62f,$15a,$2b4,$66e,$809
+				dw	$602,$2b4
+				dw	$663,$15a,$568
+				dw	$602,$2b4
+				dw	$64b,$337,$2b4,$65e
+				dw	$602,$2b4
+				dw	$663,$15a,$568
+				dw	$602,$2b4
+				dw	$627,$e6,$1cd,$44a
+				dw	$642,$1cd
+				dw	$663,$e6,$39b
+				dw	$602,$1cd
+				dw	$64b,$225,$1cd,$43a
+				dw	$602,$1cd
+				dw	$623,$e6,$39b
+				dw	$602,$1cd
+				dw	$60f,$0,$1c5,$5ba,$0
+				dw	$606,$1bd,$0
+				dw	$60e,$1b5,$5ba,$5aa
+				dw	$60e,$1ad,$0,$0
+				dw	$66e,$1a5,$5ba,$5aa
+				dw	$60e,$19d,$0,$0
+				dw	$60e,$195,$5ba,$5aa
+				dw	$60e,$18d,$0,$0
+				dw	$60e,$185,$3d2,$5aa
+				dw	$60e,$18b,$0,$0
+				dw	$60e,$183,$3d2,$3c2
+				dw	$60e,$17b,$0,$0
+				dw	$66e,$173,$3d2,$3c2
+				dw	$60a,$16b,$0
+				dw	$60a,$163,$3c2
+				dw	$602,$15b
+				dw	$606,$153,$5ba
+				dw	$606,$174,$0
+				dw	$60e,$16c,$5ba,$5aa
+				dw	$60e,$164,$0,$0
+				dw	$66e,$15c,$5ba,$5aa
+				dw	$60e,$154,$0,$0
+				dw	$60e,$14c,$5ba,$5aa
+				dw	$60e,$144,$0,$0
+				dw	$62e,$13c,$44a,$5aa
+				dw	$64c,$0,$0
+				dw	$60c,$44a,$43a
+				dw	$60c,$0,$0
+				dw	$64f,$1cd,$1cd,$44a,$43a
+				dw	$60f,$0,$1cd,$0,$0
+				dw	$60f,$e6,$39b,$44a,$43a
+				dw	$60b,$0,$1cd,$0
+				dw	$62f,$134,$268,$9a2,$43a
+				dw	$603,$0,$268
+				dw	$60b,$134,$4d1,$992
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$627,$cd,$19b,$66e
+				dw	$603,$0,$19b
+				dw	$60b,$cd,$337,$65e
+				dw	$603,$0,$19b
+				dw	$643,$19b,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$627,$e6,$1cd,$737
+				dw	$603,$0,$1cd
+				dw	$60b,$e6,$39b,$727
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$627,$134,$268,$4d1
+				dw	$643,$0,$268
+				dw	$60b,$134,$4d1,$4c1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$623,$134,$4d1
+				dw	$603,$0,$268
+				dw	$62f,$134,$268,$5ba,$0
+				dw	$607,$0,$268,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$64f,$268,$268,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$62f,$cd,$19b,$3d2,$5aa
+				dw	$60f,$0,$19b,$0,$0
+				dw	$60f,$cd,$337,$3d2,$3c2
+				dw	$60f,$0,$19b,$0,$0
+				dw	$64f,$19b,$19b,$3d2,$3c2
+				dw	$60b,$0,$19b,$0
+				dw	$60b,$cd,$337,$3c2
+				dw	$603,$0,$19b
+				dw	$627,$134,$268,$5ba
+				dw	$607,$0,$268,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$64f,$268,$268,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$60f,$134,$4d1,$5ba,$5aa
+				dw	$60f,$0,$268,$0,$0
+				dw	$62f,$e6,$1cd,$44a,$5aa
+				dw	$64f,$0,$1cd,$0,$0
+				dw	$60f,$e6,$39b,$44a,$43a
+				dw	$60f,$0,$1cd,$0,$0
+				dw	$64f,$1cd,$1cd,$44a,$43a
+				dw	$60f,$0,$1cd,$0,$0
+				dw	$60f,$e6,$39b,$44a,$43a
+				dw	$60b,$0,$1cd,$0
+				dw	$62f,$134,$268,$e6e,$43a
+				dw	$603,$0,$268
+				dw	$60b,$134,$4d1,$e5e
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$607,$134,$4d1,$1033
+				dw	$603,$0,$268
+				dw	$62f,$cd,$19b,$e6e,$1023
+				dw	$603,$0,$19b
+				dw	$60f,$cd,$337,$cdc,$e5e
+				dw	$603,$0,$19b
+				dw	$64f,$19b,$19b,$c23,$ccc
+				dw	$603,$0,$19b
+				dw	$60f,$cd,$337,$ad0,$c13
+				dw	$603,$0,$19b
+				dw	$62f,$e6,$1cd,$737,$ac0
+				dw	$603,$0,$1cd
+				dw	$60b,$e6,$39b,$727
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$623,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$647,$134,$268,$9a2
+				dw	$643,$0,$268
+				dw	$64b,$134,$4d1,$992
+				dw	$643,$0,$268
+				dw	$64f,$40c,$268,$1344,$1344
+				dw	$64e,$0,$1334,$1324
+				dw	$64d,$568,$131c,$130c
+				dw	$64c,$1304,$12fc
+				dw	$62f,$103,$206,$9a2,$972
+				dw	$60e,$206,$1344,$97a
+				dw	$66f,$103,$40c,$9a2,$982
+				dw	$60e,$206,$1846,$98a
+				dw	$64f,$268,$206,$9a2,$992
+				dw	$60e,$206,$1344,$1334
+				dw	$66f,$103,$40c,$9a2,$992
+				dw	$60e,$206,$1846,$1836
+				dw	$62f,$15a,$2b4,$66e,$992
+				dw	$60e,$2b4,$cdc,$1334
+				dw	$66f,$15a,$568,$66e,$992
+				dw	$60e,$2b4,$1033,$1836
+				dw	$64f,$308,$2b4,$66e,$65e
+				dw	$60e,$2b4,$cdc,$ccc
+				dw	$66f,$15a,$568,$66e,$65e
+				dw	$60e,$2b4,$1033,$1023
+				dw	$62f,$103,$206,$c23,$65e
+				dw	$60e,$206,$1846,$ccc
+				dw	$66f,$103,$40c,$c23,$65e
+				dw	$60e,$206,$1cdd,$1023
+				dw	$64f,$268,$206,$c23,$c13
+				dw	$60e,$206,$1846,$1836
+				dw	$66f,$103,$40c,$c23,$c13
+				dw	$60e,$206,$1cdd,$1ccd
+				dw	$62f,$15a,$2b4,$819,$c13
+				dw	$64e,$2b4,$1033,$1836
+				dw	$66f,$15a,$568,$819,$c13
+				dw	$60e,$2b4,$1344,$1ccd
+				dw	$64f,$308,$2b4,$819,$809
+				dw	$60e,$2b4,$1033,$1023
+				dw	$66f,$15a,$568,$819,$809
+				dw	$60e,$2b4,$1344,$1334
+				dw	$62f,$103,$206,$819,$809
+				dw	$60e,$206,$1033,$1023
+				dw	$66f,$103,$40c,$819,$809
+				dw	$60e,$206,$1344,$1334
+				dw	$64f,$245,$206,$819,$809
+				dw	$60e,$206,$1033,$1023
+				dw	$66f,$103,$40c,$819,$809
+				dw	$60e,$206,$1344,$1334
+				dw	$62f,$15a,$2b4,$c23,$809
+				dw	$60e,$2b4,$1846,$1023
+				dw	$66f,$15a,$568,$c23,$809
+				dw	$60e,$2b4,$1cdd,$1334
+				dw	$64f,$308,$2b4,$917,$c13
+				dw	$60a,$2b4,$1836
+				dw	$66b,$15a,$568,$c13
+				dw	$60a,$2b4,$1ccd
+				dw	$62f,$184,$308,$737,$907
+				dw	$606,$308,$737
+				dw	$667,$184,$611,$e6e
+				dw	$606,$308,$737
+				dw	$64f,$39b,$308,$1033,$727
+				dw	$60e,$308,$737,$727
+				dw	$66f,$184,$611,$e6e,$e5e
+				dw	$60e,$308,$737,$727
+				dw	$62f,$103,$206,$1033,$1023
+				dw	$64e,$206,$737,$727
+				dw	$66f,$103,$40c,$e6e,$e5e
+				dw	$60e,$206,$737,$727
+				dw	$64f,$268,$206,$9a2,$1023
+				dw	$60e,$206,$1344,$727
+				dw	$62f,$103,$40c,$9a2,$e5e
+				dw	$60e,$206,$1846,$727
+				dw	$62f,$103,$206,$9a2,$992
+				dw	$60e,$206,$1344,$1334
+				dw	$66f,$103,$40c,$9a2,$992
+				dw	$60e,$206,$1846,$1836
+				dw	$64f,$268,$206,$9a2,$992
+				dw	$60e,$206,$1344,$1334
+				dw	$66f,$103,$40c,$9a2,$992
+				dw	$60e,$206,$1846,$1836
+				dw	$62f,$15a,$2b4,$66e,$992
+				dw	$60e,$2b4,$cdc,$1334
+				dw	$66f,$15a,$568,$66e,$992
+				dw	$60e,$2b4,$1033,$1836
+				dw	$64f,$308,$2b4,$66e,$65e
+				dw	$60e,$2b4,$cdc,$ccc
+				dw	$66f,$15a,$568,$66e,$65e
+				dw	$60e,$2b4,$1033,$1023
+				dw	$62f,$103,$206,$c23,$65e
+				dw	$60e,$206,$1846,$ccc
+				dw	$66f,$103,$40c,$c23,$65e
+				dw	$60e,$206,$1cdd,$1023
+				dw	$64f,$268,$206,$c23,$c13
+				dw	$60e,$206,$1846,$1836
+				dw	$66f,$103,$40c,$c23,$c13
+				dw	$60e,$206,$1cdd,$1ccd
+				dw	$62f,$15a,$2b4,$819,$c13
+				dw	$64e,$2b4,$1033,$1836
+				dw	$66f,$15a,$568,$819,$c13
+				dw	$60e,$2b4,$1344,$1ccd
+				dw	$64f,$308,$2b4,$819,$809
+				dw	$60e,$2b4,$1033,$1023
+				dw	$66f,$15a,$568,$819,$809
+				dw	$60e,$2b4,$1344,$1334
+				dw	$62f,$103,$206,$819,$809
+				dw	$60e,$206,$1033,$1023
+				dw	$66f,$103,$40c,$819,$809
+				dw	$60e,$206,$1344,$1334
+				dw	$64f,$245,$206,$819,$809
+				dw	$60e,$206,$1033,$1023
+				dw	$66f,$103,$40c,$819,$809
+				dw	$60e,$206,$1344,$1334
+				dw	$62f,$15a,$2b4,$c23,$809
+				dw	$60e,$2b4,$1846,$1023
+				dw	$66f,$15a,$568,$c23,$809
+				dw	$60e,$2b4,$1cdd,$1334
+				dw	$64f,$308,$2b4,$917,$c13
+				dw	$60a,$2b4,$1836
+				dw	$66b,$15a,$568,$c13
+				dw	$60a,$2b4,$1ccd
+				dw	$62f,$184,$308,$737,$907
+				dw	$606,$308,$e6e
+				dw	$667,$184,$611,$737
+				dw	$606,$308,$1033
+				dw	$64f,$39b,$308,$737,$727
+				dw	$60e,$308,$e6e,$e5e
+				dw	$66f,$184,$611,$737,$727
+				dw	$60e,$308,$1033,$1023
+				dw	$62f,$103,$206,$9a2,$727
+				dw	$64e,$206,$1344,$e5e
+				dw	$66f,$103,$40c,$9a2,$727
+				dw	$60e,$206,$15a0,$1023
+				dw	$64f,$268,$206,$9a2,$992
+				dw	$60e,$206,$1344,$1334
+				dw	$62f,$103,$40c,$9a2,$992
+				dw	$60e,$206,$15a0,$1590
+				dw	$62f,$134,$268,$0,$992
+				dw	$60b,$0,$268,$1334
+				dw	$60b,$134,$4d1,$992
+				dw	$60b,$0,$268,$1590
+				dw	$64b,$268,$268,$98a
+				dw	$60b,$0,$268,$0
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$cd,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$643,$19b,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$623,$134,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$e6,$1cd
+				dw	$643,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$623,$134,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$cd,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$643,$19b,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$623,$e6,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$623,$134,$268
+				dw	$643,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$623,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$134,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$cd,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$643,$19b,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$623,$134,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$e6,$1cd
+				dw	$643,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$623,$134,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$603,$0,$268
+				dw	$603,$134,$4d1
+				dw	$603,$0,$268
+				dw	$623,$cd,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$643,$19b,$19b
+				dw	$603,$0,$19b
+				dw	$603,$cd,$337
+				dw	$603,$0,$19b
+				dw	$623,$e6,$1cd
+				dw	$603,$0,$1cd
+				dw	$603,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$643,$1cd,$1cd
+				dw	$603,$0,$1cd
+				dw	$623,$e6,$39b
+				dw	$603,$0,$1cd
+				dw	$623,$134,$268
+				dw	$643,$0,$268
+				dw	$643,$134,$4d1
+				dw	$603,$0,$268
+				dw	$643,$268,$268
+				dw	$643,$0,$268
+				dw	$623,$134,$4d1
+				dw	$603,$0,$268
+				dw	$62c,$4d1,$611
+				dw	$600
+				dw	$600
+				dw	$600
+				dw	$60f,$0,$0,$0,$0
+				dw	$600
+	.loop_end		
+				dw	$7f1f,0,0,0,0,NOP_2
+				dw	0
+				
+; compiled music data for logo-music								
+	music_data_logo		
+				dw	.pattern
+				dw	.loop
+				
+	.sample_list_logo	
+				dw	.sample_1_L
+				dw	.sample_2_L
+				dw	.sample_3_L
+				dw	.sample_4_L
+				dw	.sample_5_L
+				dw	.sample_6_L
+				dw	.sample_7_L
+	;align 256/8
+				
+	.sample_1_L		
+				db	0,0,0,144,187,255,255,2,0,0,0,0,0,0,250,255
+				db	255,255,255,255,255,1,0,0,0,0,0,0,0,0,0,128
+	.sample_2_L		
+				db	0,254,31,0,0,0,254,255,31,0,0,252,255,59,0,0
+				db	0,224,255,63,0,0,0,251,255,6,0,0,32,250,221,128
+	.sample_3_L		
+	.sample_4_L		
+	.sample_5_L		
+	.sample_6_L		
+				
+	.sample_7_L		
+				
+	.pattern		
+				dw	$43d,$895,$19b,$18b,NOP_2
+				dw	$401,$9a2
+				dw	$40c,$337,$327
+				dw	$421,$0
+				dw	$44d,$66e,$19b,$18b
+				dw	$400
+				dw	$42d,$0,$337,$327
+				dw	$400
+				dw	$40e,$895,$19b,$18b
+				dw	$402,$9a2
+				dw	$42c,$337,$327
+				dw	$402,$0
+				dw	$44e,$66e,$19b,$18b
+				dw	$400
+				dw	$422,$0
+				dw	$400
+				dw	$42d,$895,$225,$215
+				dw	$401,$9a2
+				dw	$40c,$44a,$43a
+				dw	$421,$0
+				dw	$44d,$66e,$225,$215
+				dw	$400
+				dw	$42d,$0,$44a,$43a
+				dw	$400
+				dw	$40e,$895,$225,$215
+				dw	$402,$9a2
+				dw	$42c,$44a,$43a
+				dw	$402,$0
+				dw	$44e,$66e,$225,$215
+				dw	$400
+				dw	$422,$0
+				dw	$400
+				dw	$42d,$895,$1e9,$1d9
+				dw	$401,$9a2
+				dw	$40c,$3d2,$3c2
+				dw	$421,$0
+				dw	$44d,$66e,$1e9,$1d9
+				dw	$400
+				dw	$42d,$0,$3d2,$3c2
+				dw	$400
+				dw	$40e,$895,$1e9,$1d9
+				dw	$402,$9a2
+				dw	$42c,$3d2,$3c2
+				dw	$402,$0
+				dw	$44e,$66e,$1e9,$1d9
+				dw	$400
+				dw	$422,$0
+				dw	$400
+				dw	$42d,$895,$268,$4c1
+				dw	$401,$9a2
+				dw	$40c,$4d1,$992
+				dw	$421,$0
+				dw	$44d,$66e,$268,$4c1
+				dw	$400
+				dw	$42d,$0,$4d1,$992
+				dw	$400
+				dw	$40e,$895,$268,$4c1
+				dw	$402,$9a2
+				dw	$42c,$4d1,$992
+				dw	$402,$0
+				dw	$44e,$66e,$268,$4c1
+				dw	$400
+				dw	$42e,$0,$4d1,$992
+				dw	$400
+				dw	$42d,$895,$19b,$18b
+				dw	$401,$9a2
+				dw	$40c,$337,$327
+				dw	$421,$0
+				dw	$44f,$66e,$cd,$19b,$18b
+				dw	$400
+				dw	$400
+				dw	$400
+				dw	$400
+				dw	$400
+				dw	$400
+				dw	$400
+				dw	$400
+				dw	$40f,$66e,$cd,$19b,$18b
+	.loop			
+				dw	$7f1f,0,0,0,0,NOP_2
+				dw	0
+				
+;compiled music data for middle
+				
+	;align 2
+				
+	music_data_middle	
+				dw	.pattern_m
+				dw	.loop_m
+;sample data
+				
+	.sample_list_m		
+				dw	.sample_1
+				dw	.sample_2
+				dw	.sample_3
+				dw	.sample_4
+				dw	.sample_5
+				dw	.sample_6
+				dw	.sample_7
+	;align 256/8
+				
+	.sample_1_m		
+	.sample_2_m		
+	.sample_3_m		
+	.sample_4_m		
+	.sample_5_m		
+	.sample_6_m		
+	.sample_7_m		
+				
+				
+	.pattern_m		
+				dw	$8217,$0,$2ac,$2b4,NOP_2,$1180
+				dw	$204,$0
+				dw	$206,$2ac,$2b4
+				dw	$206,$0,$0
+				dw	$8206,$260,$268,$110
+				dw	$206,$0,$0
+				dw	$8206,$2ac,$2b4,$1180
+				dw	$200
+				dw	$21e,$0,$0,$ad03,RLC_H
+				dw	$218,$0,NOP_2
+				dw	$200
+				dw	$200
+				dw	$8200,$1180
+				dw	$200
+				dw	$200
+				dw	$200
+				dw	$8201,$819,$110
+				dw	$200
+				dw	$201,$66e
+				dw	$200
+				dw	$8201,$611,$1180
+				dw	$200
+				dw	$201,$4d1
+				dw	$200
+				dw	$21d,$0,$819,$ad03,RLC_H
+				dw	$218,$0,NOP_2
+				dw	$204,$737
+				dw	$200
+				dw	$8204,$66e,$110
+				dw	$200
+				dw	$204,$4d1
+				dw	$200
+				dw	$8206,$2ac,$2b4,$1180
+				dw	$204,$0
+				dw	$206,$2ac,$2b4
+				dw	$206,$0,$0
+				dw	$8206,$260,$268,$110
+				dw	$206,$0,$0
+				dw	$8206,$2ac,$2b4,$1180
+				dw	$200
+				dw	$21e,$0,$0,$ad03,RLC_H
+				dw	$218,$0,NOP_2
+				dw	$200
+				dw	$200
+				dw	$8200,$1180
+				dw	$200
+				dw	$200
+				dw	$200
+				dw	$8203,$568,$393,$110
+				dw	$200
+				dw	$200
+				dw	$200
+				dw	$8200,$1180
+				dw	$200
+				dw	$200
+				dw	$200
+				dw	$21f,$0,$568,$39b,$ad03,RLC_H
+				dw	$218,$0,NOP_2
+				dw	$200
+				dw	$200
+				dw	$218,$1cd,RLC_H
+				dw	$218,$0,NOP_2
+				dw	$218,$1cd,RLC_H
+				dw	$218,$0,NOP_2
+				dw	$200
+	.loop_m			
+				dw	$7f1f,0,0,0,0,NOP_2
+				dw	0
+				
+	STACK_FROM_HERE		db	0
+				
+				nop
+				
+				end
