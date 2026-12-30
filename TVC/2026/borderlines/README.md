@@ -45,19 +45,53 @@ borderlines/
 
 ## A trükk
 
-A látható kép ki van kapcsolva: **CRTC R1 = 1** – egyetlen karakternyi ablak
-látszik (az is fekete), a képernyő többi része keret. A frame-szinkront a 6845
-**cursor kimenete** adja: `R1 = 1` mellett a memóriacím-számláló soronként 1-gyel
-lép, ezért a 0. sor kurzor-cellája maga a kezdőcím.
+A 6845 CRTC **`R1` = horizontal displayed** regisztere adja meg, hány karakter
+széles a kijelzett terület; azon kívül a TVC a `$00` portra írt keretszínt adja
+ki. A border-scene-ek beállítása (`CRTC_BORD_TAB`):
 
-- a keret színportjára (`$00`) író ciklus **soronként 1 színt** ír = **teljes
-  szélességű raszter csík** (nincs vízszintes törés),
+| reg | érték | szerep |
+|---|---|---|
+| R0 | 99 | soronkénti karakterek száma (100) |
+| **R1** | **1** | kijelzett karakterek: 1 (fekete) karakter |
+| R2 | 75 | HSYNC pozíció (`R2_POS`; a scene 4/6 ezt írja soronként) |
+| R3 | 50 | sync szélesség |
+| R4 | 77 | teljes karaktersorok: 78 (312 TV-sor) |
+| R5 | 2 | vertical total adjust → 314 TV-sor / frame (62 800 T) |
+| R6 | 60 | kijelzett karaktersorok (240 sor) |
+| R7 | 66 | VSYNC pozíció |
+| R9 | 3 | 4 TV-sor / karaktersor |
+| R10/R11 | 0 | a kurzor a karaktersor 1. TV-során |
+| R12/R13 | 0 | kezdőcím (a videó RAM első bájtja = fekete) |
+| R14/R15 | 0 | kurzor-cella = kezdőcím + 0. karaktersor |
+
+Így a kijelzés **1 karakter széles** (a sor többi része és a blanking border), és
+mivel a 6845 `R1 = 1` mellett a memóriacím-számlálót (MA) **karaktersoronként
+1-gyel** lépteti, karaktersoronként 1 karakter, összesen 60 bájt látszana a videó
+RAM elejéből – ezért a `CLR_WIN` az első 60 bájtot feketére állítja.
+
+A **megszakítás forrása** a 6845 **cursor kimenete**, és ehhez kell a kijelzési
+idő: a 6845 csak a kijelzés alatt tudja összehasonlítani a MA-t a kurzor-cellával
+(`R14/R15 = 0`). `R1 = 1` mellett ez a 0. karaktersorban (`MA = 0`) egyezik, tehát
+**frame-enként 1 cursor impulzus** jön, a frame legelején.
+
+A megszakításkezelő (`IRQ_BORDER`) azonnal **`R1 = 0`**-ra állítja a videó-ablakot
+– a látható „1 karakter" is eltűnik, a frame többi része tiszta border –, a
+rajzolás végén, a vblankban a ciklus állítja vissza **`R1 = 1`**-re. Ez utóbbi
+azért kell, mert különben a következő frame 0. sorában nem lenne kijelzés, nem
+lenne MA–kurzor összehasonlítás, és nem jönne megszakítás.
+
+**`R1 = 0`** (teljesen kikapcsolt videó-ablak) önmagában nem használható: nincs
+kijelzési idő, a 6845 nem ad cursor impulzust → **nincs megszakítás**, nincs
+frame-szinkron. (A forrásban: `R1_CHARS equ 1 ; 0 = no video window, 1 = 1 char
+window / R1 = 0 has NO cursor interrupt, keep 1`.)
+
+A border színportjára (`$00`) író ciklus ezután **soronként 1 színt** ír a teljes
+sor szélességére (a kijelzésen kívüli terület is ezt a színt kapja, nincs
+vízszintes törés):
+
 - a ciklustörzs pontosan **200 T** = 1 PAL scanline,
 - frame-enként **240 sort** rajzol (a látható terület), utána feketét ír a portra,
   így a zene lejátszása a vblankban nem villogtatja a keretet.
-
-**R1 = 0 nem használható**: ott a memóriacím-számláló nem lép, a cursor minden
-karaktersorban egyezne (60 megszakítás / frame).
 
 ### A stabil fázis (fázis-pad)
 
@@ -166,11 +200,16 @@ A forráskód közkincs (public domain) a repository gyökerében lévő
 
 **6845 BORDER (BORDERLINES)** is a tech demo for the standard 64K Videoton TV
 Computer (100% Z80 assembly, 8 scenes) that draws full raster effects **onto the
-border**: the CRTC is set to `R1 = 1`, so only a single (black) character of video
-is displayed and the screen is practically all border – yet the 6845 cursor
-output still provides the frame interrupt. The border colour port (`$00`) is
-written by cycle-exact loops, one colour per scanline (200 T loop body), giving
-full-width raster bars.
+border**: the display window is only one character wide (`R1 = 1`, `R6 = 60`
+character rows, `R9 = 3` → 240 lines, syncs unchanged), the only video bytes it
+could show (60, one per character row) are black, the rest of the screen is
+border. The frame interrupt is the 6845 cursor output: it only fires while the
+display period allows the 6845 to compare MA with the cursor cell (`R1 = 0` gives
+no interrupt at all). The interrupt handler therefore sets `R1 = 0` right away
+(no video window for the rest of the frame) and the frame loop restores `R1 = 1`
+in the vblank, so the one-character window only lives in row 0. The border colour
+port (`$00`) is written by cycle-exact loops, one colour per scanline (200 T loop
+body), giving full-width raster bars.
 
 Scenes (15 s each, then the outro):
 
