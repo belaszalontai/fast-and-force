@@ -22,9 +22,9 @@ github_release/
 │   │                        # sid-player, trse-jarreplasma
 │   ├── 2025/                # lovebyte, toad2025, xbasic-basicinvaders,
 │   │                        # xbasic-dimensionloop
-│   └── 2026/                # arok-demo-2026, buek-demo, idokastely,
-│                            # plasmoid-arcade, plasmoid3d, stmf-player,
-│                            # zoomscroll
+│   └── 2026/                # arok-demo-2026, borderlines, buek-demo,
+│                            # idokastely, plasmoid-arcade, plasmoid3d,
+│                            # stmf-player, zoomscroll
 ├── HT1080Z/                 # HT-1080Z projektek
 │   ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
 │   │                        # pt3-player, sid-player-hw, sid-player-sw
@@ -160,6 +160,14 @@ github_release/
   - Assetek: `src/music.bin`, `src/sintab.bin`, `src/tex.bin`, `src/title.zx7`
   - Build: TVC Developer Tool (BASIC header, `org 6639`) – nincs külön build script/sjasmplus
   - Kész: `build/ZOOMSCROLL.CAS` (15 673 bájt)
+
+- **`TVC/2026/borderlines/`** – 6845 BORDER: keret-raszter tech demo (a látható kép gyakorlatilag kikapcsolva, CRTC `R1 = 1`, minden effekt a borderre kerül)
+  - Forrás: `borderlines.dt80asm` (103 KB, sjasmplus szintaxis) + `music_tvc.inc` (50 Hz-es zenelejátszó)
+  - Assetek: `techno.bin`, `font.bin`, `border.bin`, `title_pic.zx7`, `lines.bin`, `lcol.bin`, `pads.bin`, `vbitmap.bin`, `r2wave.bin`, `borderfx.bin`
+  - Build: `py -3.13 build.py` (sjasmplus → Intel HEX → TVC CAS; a TVC Developer Tool-lal nem fordítható) → `build/BORDERLINES.CAS`
+  - Kész: `build/BORDERLINES.CAS` (26 273 bájt; payload 26 129 bájt, `$19EF`–`$7FFF`)
+  - 8 scene: 7 × 15 s border-effekt (kép + VU border, raszter csíkok, forgó vonal, chunky border bitmap, R2 nyírás, függőleges csíkok, R2 ripple) + pixel scrollozott outro szöveg
+  - Leírás: a projektmappa `README.md`-je (a trükk, fázis-pad, scene-ek, memóriatérkép)
 
 ---
 

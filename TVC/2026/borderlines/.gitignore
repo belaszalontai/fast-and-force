@@ -1,0 +1,6 @@
+# Build artifacts (the shipped CAS is tracked, the rest is regenerated)
+build/*.bin
+*.hex
+
+# Assembler / Python temporaries
+__pycache__/

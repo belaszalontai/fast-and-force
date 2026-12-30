@@ -22,9 +22,9 @@ github_release/
 │   │                        # sid-player, trse-jarreplasma
 │   ├── 2025/                # lovebyte, toad2025, xbasic-basicinvaders,
 │   │                        # xbasic-dimensionloop
-│   └── 2026/                # arok-demo-2026, buek-demo, idokastely,
-│                            # plasmoid-arcade, plasmoid3d, stmf-player,
-│                            # zoomscroll
+│   └── 2026/                # arok-demo-2026, borderlines, buek-demo,
+│                            # idokastely, plasmoid-arcade, plasmoid3d,
+│                            # stmf-player, zoomscroll
 ├── HT1080Z/                 # HT-1080Z projects
 │   ├── 2024/                # ht-1080zaj-demo, jukebox, plasma-demo,
 │   │                        # pt3-player, sid-player-hw, sid-player-sw
@@ -160,6 +160,14 @@ github_release/
   - Assets: `src/music.bin`, `src/sintab.bin`, `src/tex.bin`, `src/title.zx7`
   - Build: TVC Developer Tool (BASIC header, `org 6639`) – no separate build script / sjasmplus
   - Build output: `build/ZOOMSCROLL.CAS` (15 673 bytes)
+
+- **`TVC/2026/borderlines/`** – 6845 BORDER: border raster tech demo (the visible picture is switched off, CRTC `R1 = 1`, every effect is drawn on the border)
+  - Source: `borderlines.dt80asm` (103 KB, sjasmplus syntax) + `music_tvc.inc` (50 Hz music player)
+  - Assets: `techno.bin`, `font.bin`, `border.bin`, `title_pic.zx7`, `lines.bin`, `lcol.bin`, `pads.bin`, `vbitmap.bin`, `r2wave.bin`, `borderfx.bin`
+  - Build: `py -3.13 build.py` (sjasmplus → Intel HEX → TVC CAS; not buildable with the TVC Developer Tool) → `build/BORDERLINES.CAS`
+  - Build output: `build/BORDERLINES.CAS` (26 273 bytes; payload 26 129 bytes, `$19EF`–`$7FFF`)
+  - 8 scenes: 7 × 15 s border effects (picture + VU border, raster bars, rotating line, chunky border bitmap, R2 shear, vertical bars, R2 ripple) + pixel-scrolled outro text
+  - Notes: the project folder has its own `README.md` (the trick, phase pad, scenes, memory map)
 
 ---
 
